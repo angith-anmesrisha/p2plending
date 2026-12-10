@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1d4ed8" />
+  <title>PeerQuad App — Campus P2P Micro-Lending (₹500–₹50,000)</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left App Sidebar (Desktop) -->
+    <aside class="sidebar" aria-label="App Navigation">
+      <div>
+        <div class="sidebar-brand">
+          <div class="brand-logo">PQ</div>
+          <div>
+            <h1>PeerQuad</h1>
+            <p>Campus P2P App · ₹500–₹50k</p>
+          </div>
+        </div>
+
+        <div class="sidebar-user-card" id="sidebar-user-card">
+          <div style="font-size:12px;color:#94a3b8;">Active Profile</div>
+          <div style="font-weight:700;color:#fff;margin-top:2px;" id="sb-user-name">Loading...</div>
+          <div style="font-size:11.5px;color:#cbd5e1;" id="sb-user-meta">—</div>
+        </div>
+
+        <nav class="sidebar-nav">
+          <button class="side-nav-btn active" data-tab="overview">🏠 Home &amp; Guide</button>
+          <button class="side-nav-btn" data-tab="borrower">🎓 Student Borrow Hub</button>
+          <button class="side-nav-btn" data-tab="lender">💼 Peer Lender Market</button>
+          <button class="side-nav-btn" data-tab="compliance">🛡️ Admin &amp; Compliance</button>
+          <button class="side-nav-btn" data-tab="ledger">📒 Double-Entry Ledger</button>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="btn btn-primary btn-sm" id="open-kyc-modal-btn">+ Student / Lender KYC</button>
+        <button class="btn btn-outline btn-sm" id="theme-toggle-btn" style="background:rgba(255,255,255,0.08);color:#fff;border-color:rgba(255,255,255,0.2);">🌙 Dark / Light Mode</button>
+        <button class="btn btn-emerald btn-sm hidden" id="pwa-install-btn">📲 Install PeerQuad App</button>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-area">
+      <!-- Top Regulatory & Action Bar -->
+      <header class="topbar">
+        <div class="topbar-badges">
+          <span class="reg-pill" id="top-nbfc-pill">Partner NBFC-P2P: Loading...</span>
+          <span class="reg-pill green" id="top-region-pill">India Residency: IN-MUMBAI</span>
+          <span class="reg-pill" id="top-ledger-status">Zero-Sum: Checking...</span>
+        </div>
+
+        <div class="topbar-actions">
+          <select id="persona-select" class="persona-select" aria-label="Switch Active User"></select>
+          <button class="notif-btn" id="open-notif-btn" title="Actionable Notifications">
+            🔔 <span class="notif-count" id="notif-badge">0</span>
+          </button>
+          <button class="btn btn-primary btn-sm" id="mobile-kyc-btn" style="display:none;">+ KYC</button>
+        </div>
+      </header>
+
+      <main class="container">
+        <!-- TAB 1: HOME & STUDENT GUIDE -->
+        <section id="tab-overview" class="tab-panel">
+          <div class="hero">
+            <div>
+              <span class="badge badge-green" style="margin-bottom:10px;">RBI 2025 NBFC-P2P · Max Limit Up to ₹50,000</span>
+              <h2>Smart campus micro-loans up to ₹50,000—transparent, safe, student-first.</h2>
+              <p>
+                Cover semester exam fees, hostel &amp; mess bills, <strong>college trips</strong>, <strong>friends nightouts</strong>,
+                <strong>entertainment &amp; fests</strong>, laptops, or custom needs. Start safely at <strong>₹500–₹2,000</strong>
+                in Cycle 1 and unlock up to <strong>₹50,000</strong> as you build your Campus Trust Score.
+              </p>
+              <div style="display:flex;flex-wrap:wrap;gap:10px;">
+                <button class="btn btn-primary" onclick="switchTab('borrower')">Request a Loan (Up to ₹50k)</button>
+                <button class="btn btn-outline" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.3);" onclick="switchTab('lender')">Explore Peer Marketplace</button>
+              </div>
+            </div>
+            <div class="hero-stats">
+              <div class="hero-stat-box">
+                <div class="val">₹500 – ₹50,000</div>
+                <div class="lbl">Campus Cap (15–180 Days)</div>
+              </div>
+              <div class="hero-stat-box">
+                <div class="val">1 – 3 EMIs</div>
+                <div class="lbl">Flexible Split Repayments</div>
+              </div>
+              <div class="hero-stat-box">
+                <div class="val">3.00% Fixed</div>
+                <div class="lbl">Upfront Fee (Zero Surprises)</div>
+              </div>
+              <div class="hero-stat-box">
+                <div class="val">Dual Escrow T+1</div>
+                <div class="lbl">Zero Stored-Value Wallet</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-4" style="margin-bottom:18px;">
+            <div class="card">
+              <span class="badge badge-blue">Tier 1 · Cycle 1</span>
+              <h3 class="card-title" style="margin-top:8px;">₹500 – ₹2,000</h3>
+              <p class="card-subtitle">Starter unlock upon 18+ Campus KYC (<code>.ac.in / .edu</code> OTP, PAN, ₹1 penny-drop).</p>
+            </div>
+            <div class="card">
+              <span class="badge badge-blue">Tier 2 · 1 Clean</span>
+              <h3 class="card-title" style="margin-top:8px;">Up to ₹10,000</h3>
+              <p class="card-subtitle">Unlocked after 1 on-time repayment. Great for mess dues, trips &amp; fests.</p>
+            </div>
+            <div class="card">
+              <span class="badge badge-blue">Tier 3 · 2 Clean</span>
+              <h3 class="card-title" style="margin-top:8px;">Up to ₹25,000</h3>
+              <p class="card-subtitle">Unlocked after 2 clean cycles with optional 2–3 monthly EMI schedule.</p>
+            </div>
+            <div class="card">
+              <span class="badge badge-green">Tier 4 · 3+ Clean</span>
+              <h3 class="card-title" style="margin-top:8px;">Up to ₹50,000</h3>
+              <p class="card-subtitle">Full RBI single-pair campus limit unlocked with lowest Grade A/B APRs.</p>
+            </div>
+          </div>
+
+          <div class="grid grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Transparent Loan Examples (₹500 to ₹50,000)</h3>
+                  <p class="card-subtitle">Fixed 3% upfront facilitation fee disclosed before e-Sign; never tied to repayment.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Campus Tier &amp; Reason</th>
+                      <th>Principal</th>
+                      <th>Tenure</th>
+                      <th>Fee (3%)</th>
+                      <th>Interest (18%)</th>
+                      <th>Total Due</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>Starter</strong> · Exam Fee / Nightout</td>
+                      <td class="mono">₹1,500</td>
+                      <td>30d</td>
+                      <td class="mono">₹45</td>
+                      <td class="mono">₹22.19</td>
+                      <td class="mono"><strong>₹1,567.19</strong></td>
+                    </tr>
+                    <tr>
+                      <td><strong>Tier 2</strong> · College Trip / Tour</td>
+                      <td class="mono">₹10,000</td>
+                      <td>60d</td>
+                      <td class="mono">₹300</td>
+                      <td class="mono">₹295.89</td>
+                      <td class="mono"><strong>₹10,595.89</strong></td>
+                    </tr>
+                    <tr>
+                      <td><strong>Tier 3</strong> · Tech / Fest / Hostel</td>
+                      <td class="mono">₹25,000</td>
+                      <td>90d</td>
+                      <td class="mono">₹750</td>
+                      <td class="mono">₹1,109.59</td>
+                      <td class="mono"><strong>₹26,859.59</strong></td>
+                    </tr>
+                    <tr>
+                      <td><strong>Max Tier</strong> · Tuition / Laptop</td>
+                      <td class="mono">₹50,000</td>
+                      <td>180d</td>
+                      <td class="mono">₹1,500</td>
+                      <td class="mono">₹4,438.36</td>
+                      <td class="mono"><strong>₹55,938.36</strong></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Public Monthly NPA &amp; Platform Health</h3>
+                  <p class="card-subtitle">Mandatory RBI NBFC-P2P monthly transparency disclosure.</p>
+                </div>
+                <span class="badge badge-green" id="overview-zero-sum-badge">Zero-Sum Verified</span>
+              </div>
+              <div id="overview-npa-panel">Loading live metrics...</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: STUDENT BORROWER HUB -->
+        <section id="tab-borrower" class="tab-panel hidden">
+          <div id="borrower-role-banner"></div>
+
+          <div class="grid grid-2" style="margin-bottom:18px;">
+            <!-- Campus Trust Score & Progressive Credit Ladder -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Campus Trust Score &amp; ₹50k Credit Ladder</h3>
+                  <p class="card-subtitle" id="ts-subtitle">Verified college identity + allowance stability + clean streak</p>
+                </div>
+                <span class="badge badge-blue" id="ts-grade-badge">Grade —</span>
+              </div>
+              <div id="trust-score-body">Select a student borrower to view your Trust Score &amp; unlocked limit.</div>
+            </div>
+
+            <!-- Loan Request Studio (Up to ₹50,000 + Trips/Nightout/Entertainment/Other + Split Helper) -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Request a Campus Loan (Up to ₹50,000)</h3>
+                  <p class="card-subtitle">Live Key Fact Statement, Group Split Helper &amp; EMI scheduler.</p>
+                </div>
+                <span class="badge badge-slate">15–180 Days</span>
+              </div>
+
+              <div class="preset-row">
+                <button type="button" class="btn btn-outline btn-sm" onclick="applyLoanPreset(1500, 30, 'Semester Exam Fee', 'Semester exam registration fee', 1)">₹1,500 · Exam</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="applyLoanPreset(3000, 30, 'Friends Nightout & Campus Hangouts', 'Friends nightout & dinner split', 1)">₹3,000 · Nightout</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="applyLoanPreset(12000, 60, 'College Trips & Educational Tours', 'College batch trip & stay share', 2)">₹12,000 · Trip</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="applyLoanPreset(25000, 90, 'Entertainment, Concerts & Fests', 'College fest pass & travel group booking', 3)">₹25,000 · Fest</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="applyLoanPreset(50000, 180, 'Laptop / Tech Upgrade', 'Workstation laptop for final-year projects', 3)">₹50,000 · Max Tier</button>
+              </div>
+
+              <!-- Quick Group Trip / Nightout Split Helper -->
+              <div style="background:var(--surface-alt);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:12px;">
+                <div style="font-size:12px;font-weight:700;color:var(--text-muted);margin-bottom:6px;">Group Trip / Nightout Bill Splitter (Optional)</div>
+                <div class="form-row" style="gap:8px;">
+                  <div>
+                    <input type="number" id="split-total-bill" placeholder="Total Group Bill (₹) e.g. 12000" min="500" />
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <input type="number" id="split-friends-cnt" value="4" min="2" max="20" title="Number of friends" />
+                    <button type="button" class="btn btn-outline btn-sm" onclick="applyGroupSplit()">Use My Share</button>
+                  </div>
+                </div>
+              </div>
+
+              <form id="loan-request-form" class="form-grid">
+                <div class="form-row">
+                  <div>
+                    <label class="field-label" for="loan-purpose">Loan Reason / Category</label>
+                    <select id="loan-purpose" required>
+                      <option value="Semester Exam Fee">🎓 Semester Exam Fee</option>
+                      <option value="Hostel & Mess Dues">🏠 Hostel &amp; Mess Dues</option>
+                      <option value="Lab Equipment & Books">🔬 Lab Equipment &amp; Books</option>
+                      <option value="Bus Pass / Transit">🚌 Bus Pass / Transit</option>
+                      <option value="College Trips & Educational Tours">🏔️ College Trips &amp; Educational Tours</option>
+                      <option value="Friends Nightout & Campus Hangouts">🍕 Friends Nightout &amp; Campus Hangouts</option>
+                      <option value="Entertainment, Concerts & Fests">🎵 Entertainment, Concerts &amp; Fests</option>
+                      <option value="Laptop / Tech Upgrade">💻 Laptop / Tech Upgrade</option>
+                      <option value="Medical / Emergency">🩺 Medical / Emergency</option>
+                      <option value="Other">✍️ Other (Specify Below)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="loan-emi-count">Repayment Schedule</label>
+                    <select id="loan-emi-count">
+                      <option value="1">1 Shot (Single Payment)</option>
+                      <option value="2">2 Monthly EMIs (45d+ loans)</option>
+                      <option value="3">3 Monthly EMIs (60d+ loans)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div id="other-reason-wrap" class="hidden">
+                  <label class="field-label" for="loan-other-reason">Specify Other Reason (Required)</label>
+                  <input type="text" id="loan-other-reason" placeholder="Describe your custom student expense..." />
+                </div>
+
+                <div class="form-row">
+                  <div>
+                    <label class="field-label" for="loan-amount-inr">Loan Amount (₹500 – ₹50,000)</label>
+                    <input type="number" id="loan-amount-inr" min="500" max="50000" step="100" value="1500" required />
+                    <input type="range" id="loan-amount-slider" min="500" max="50000" step="500" value="1500" style="margin-top:6px;" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="loan-tenure-days">Tenure (15 – 180 Days) &amp; Inflow Day</label>
+                    <div style="display:flex;gap:8px;">
+                      <input type="number" id="loan-tenure-days" min="15" max="180" value="30" required />
+                      <select id="loan-inflow-day" title="Sync due date to monthly allowance/stipend day">
+                        <option value="1">1st</option>
+                        <option value="5" selected>5th</option>
+                        <option value="7">7th</option>
+                        <option value="10">10th</option>
+                      </select>
+                    </div>
+                    <input type="range" id="loan-tenure-slider" min="15" max="180" step="5" value="30" style="margin-top:6px;" />
+                  </div>
+                </div>
+
+                <div>
+                  <label class="field-label" for="loan-note">Short Note for Peer Lenders</label>
+                  <input type="text" id="loan-note" value="Semester exam registration & lab manual fee" required />
+                </div>
+
+                <div class="kfs-box" id="kfs-preview-box">
+                  <div class="kfs-row"><span>Sanctioned Principal</span><span class="mono" id="kfs-principal">₹1,500</span></div>
+                  <div class="kfs-row"><span>Upfront Platform Fee (Fixed 3%)</span><span class="mono" id="kfs-fee">₹45</span></div>
+                  <div class="kfs-row"><span>Lender Interest (<span id="kfs-apr">18.00%</span> APR)</span><span class="mono" id="kfs-interest">₹22.19</span></div>
+                  <div class="kfs-row"><span>EMI / Installment Estimate</span><span class="mono" id="kfs-emi">1 × ₹1,567.19</span></div>
+                  <div class="kfs-row"><span>Allowance Affordability Health</span><span id="kfs-affordability" class="badge badge-green">Healthy</span></div>
+                  <div class="kfs-row"><span>Total Repayment Due</span><span class="mono" id="kfs-total">₹1,567.19</span></div>
+                </div>
+
+                <button type="submit" class="btn btn-primary" id="submit-loan-btn">Submit Verified Loan Request</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- My Loans -->
+          <div class="card" style="margin-bottom:18px;">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">My Loans, e-Sign Agreements &amp; UPI Repayments</h3>
+                <p class="card-subtitle">Asymmetric privacy active: lender personal identity is never disclosed to borrowers.</p>
+              </div>
+              <button class="btn btn-outline btn-sm" onclick="refreshAll()">Refresh</button>
+            </div>
+            <div id="borrower-loans-list">Loading loans...</div>
+          </div>
+
+          <!-- DPDP Consents & Grievances -->
+          <div class="grid grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">DPDP Consent Ledger &amp; Privacy</h3>
+                  <p class="card-subtitle">Granular consent receipts stored in India (Mumbai region).</p>
+                </div>
+                <button class="btn btn-danger btn-sm" id="erase-account-btn">Right to Erasure</button>
+              </div>
+              <div id="user-consents-panel">Loading consent receipts...</div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Grievance Redressal (30-Day SLA)</h3>
+                  <p class="card-subtitle">Auto-escalated at 21 days to GRO &amp; RBI Ombudsman.</p>
+                </div>
+              </div>
+              <form id="grievance-form" class="form-grid">
+                <div class="form-row">
+                  <div>
+                    <label class="field-label" for="grv-category">Category</label>
+                    <select id="grv-category">
+                      <option value="KYC_DELAY">KYC / Penny-Drop Delay</option>
+                      <option value="ESCROW_T1">Escrow / T+1 Settlement</option>
+                      <option value="REPAYMENT_ALLOCATION">Repayment / UPI Allocation</option>
+                      <option value="PRIVACY_DPDP">DPDP Privacy / Consent</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="grv-subject">Subject</label>
+                    <input type="text" id="grv-subject" placeholder="Brief summary of issue" required />
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label" for="grv-desc">Details</label>
+                  <textarea id="grv-desc" rows="2" placeholder="Describe what happened..." required></textarea>
+                </div>
+                <button type="submit" class="btn btn-outline">Submit Grievance Ticket</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: PEER LENDER MARKETPLACE -->
+        <section id="tab-lender" class="tab-panel hidden">
+          <div id="lender-role-banner"></div>
+
+          <!-- Lender Portfolio KPIs & Auto-Diversify -->
+          <div class="grid grid-2" style="margin-bottom:18px;">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">My Lender Portfolio &amp; RBI Exposure</h3>
+                  <p class="card-subtitle">Up to ₹50,000 per student borrower · ₹50,00,000 aggregate cap.</p>
+                </div>
+                <span class="badge badge-amber" id="lender-risk-status-badge">Checking...</span>
+              </div>
+              <div id="lender-portfolio-kpis">Loading portfolio...</div>
+              <div class="alert alert-warn" style="margin-top:12px;margin-bottom:10px;font-size:12px;">
+                <strong>Principal-Loss Disclosure:</strong> Campus P2P micro-loans are unsecured high-risk credit.
+                Returns are <strong>not assured</strong> and principal is <strong>at risk of loss</strong>.
+              </div>
+              <form id="risk-declaration-form" class="form-row" style="align-items:end;">
+                <div>
+                  <label class="field-label" for="lender-ext-exp">Declared External P2P Exposure (₹)</label>
+                  <input type="number" id="lender-ext-exp" min="0" value="0" />
+                </div>
+                <div>
+                  <button type="submit" class="btn btn-primary btn-sm" id="sign-risk-btn" style="width:100%;">Sign RBI Risk &amp; Cap Declaration</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card" id="risk-declaration-card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">1-Click Portfolio Auto-Diversify</h3>
+                  <p class="card-subtitle">Automatically split a budget across multiple verified student requests in ₹500+ slices.</p>
+                </div>
+                <span class="badge badge-green">Smart Split</span>
+              </div>
+              <form id="auto-diversify-form" class="form-grid">
+                <div class="form-row">
+                  <div>
+                    <label class="field-label" for="div-budget">Total Budget (₹500 – ₹50,000)</label>
+                    <input type="number" id="div-budget" min="500" max="50000" step="500" value="5000" required />
+                  </div>
+                  <div>
+                    <label class="field-label" for="div-max-slice">Max Slice per Student (₹)</label>
+                    <select id="div-max-slice">
+                      <option value="500">₹500 per student</option>
+                      <option value="1000">₹1,000 per student</option>
+                      <option value="2000" selected>₹2,000 per student</option>
+                      <option value="5000">₹5,000 per student</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label" for="div-min-grade">Minimum Campus Trust Grade</label>
+                  <select id="div-min-grade">
+                    <option value="A">Grade A Only (14% APR)</option>
+                    <option value="B">Grade B or Better (14–18% APR)</option>
+                    <option value="C" selected>Grade C or Better (14–21% APR)</option>
+                    <option value="D">All Grades A–D</option>
+                  </select>
+                </div>
+                <button type="submit" class="btn btn-emerald">Auto-Diversify Across Open Loans</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Marketplace Filters & Feed -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Verified Student Loan Marketplace (₹500 – ₹50,000)</h3>
+                <p class="card-subtitle">Match first, e-Sign, then fund LENDERS_ESCROW just-in-time within T+1.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <select id="purpose-filter" style="width:auto;" onchange="renderLenderTab()">
+                  <option value="ALL">All Reasons</option>
+                  <option value="College Trips & Educational Tours">College Trips</option>
+                  <option value="Friends Nightout & Campus Hangouts">Friends Nightout</option>
+                  <option value="Entertainment, Concerts & Fests">Entertainment &amp; Fests</option>
+                  <option value="Semester Exam Fee">Exam Fees</option>
+                  <option value="Hostel & Mess Dues">Hostel &amp; Mess</option>
+                  <option value="Lab Equipment & Books">Lab Equipment</option>
+                  <option value="Laptop / Tech Upgrade">Laptop / Tech</option>
+                  <option value="Other">Other</option>
+                </select>
+                <select id="grade-filter" style="width:auto;" onchange="renderLenderTab()">
+                  <option value="ALL">All Grades</option>
+                  <option value="A">Grade A (14%)</option>
+                  <option value="B">Grade B (18%)</option>
+                  <option value="C">Grade C (21%)</option>
+                  <option value="D">Grade D (24%)</option>
+                </select>
+              </div>
+            </div>
+            <div id="marketplace-grid" class="grid grid-2">Loading marketplace...</div>
+          </div>
+        </section>
+
+        <!-- TAB 4: ADMIN & RBI COMPLIANCE -->
+        <section id="tab-compliance" class="tab-panel hidden">
+          <div id="admin-role-banner"></div>
+
+          <div class="grid grid-3" style="margin-bottom:18px;">
+            <div class="card">
+              <h3 class="card-title">3-Way Escrow Reconciliation</h3>
+              <p class="card-subtitle">Internal Ledger vs Bank Escrow vs Trustee</p>
+              <div id="recon-summary-box" style="margin:12px 0;">Loading...</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" onclick="triggerThreeWayRecon()">Run 3-Way Recon</button>
+                <button class="btn btn-outline btn-sm" onclick="triggerT1Sweep()">Run T+1 Sweep</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3 class="card-title">Monthly NPA Buckets &amp; Returns</h3>
+              <p class="card-subtitle">0-30, 31-60, 61-90, 90+ days + Anti-CUG</p>
+              <div id="admin-npa-box" style="margin-top:12px;">Loading...</div>
+            </div>
+
+            <div class="card">
+              <h3 class="card-title">CISA IS Audit &amp; BCP Servicer</h3>
+              <p class="card-subtitle">Read-only RBI inspection &amp; backup snapshot</p>
+              <p style="font-size:13px;color:var(--text-soft);">Packages loan schedules, consents, reconciliation runs, and trial balance for statutory audit.</p>
+              <button class="btn btn-emerald btn-sm" onclick="downloadAuditBundle()">Download Auditor &amp; BCP JSON</button>
+            </div>
+          </div>
+
+          <div class="grid grid-2" style="margin-bottom:18px;">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Two-Person Maker-Checker Controls</h3>
+                  <p class="card-subtitle">checker_id must differ from maker_id.</p>
+                </div>
+              </div>
+              <form id="maker-form" class="form-row" style="margin-bottom:14px;align-items:end;">
+                <div>
+                  <label class="field-label" for="mc-action">Action Type</label>
+                  <select id="mc-action">
+                    <option value="FEE_CONFIG_UPDATE">FEE_CONFIG_UPDATE</option>
+                    <option value="KYC_OVERRIDE">KYC_OVERRIDE</option>
+                    <option value="RECON_ADJUSTMENT">RECON_ADJUSTMENT</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="mc-reason">Audit Reason</label>
+                  <input type="text" id="mc-reason" placeholder="Reason for privileged change" required />
+                </div>
+                <button type="submit" class="btn btn-outline btn-sm">Raise Maker Request</button>
+              </form>
+              <div id="maker-checker-list">Loading...</div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Grievance Redressal (21d Auto-Escalate)</h3>
+                  <p class="card-subtitle">30-day statutory ceiling.</p>
+                </div>
+                <button class="btn btn-outline btn-sm" onclick="triggerGrievanceSweep()">Sweep 21d SLA</button>
+              </div>
+              <div id="admin-grievances-list">Loading...</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">CERT-In 6-Hour Incidents &amp; 180-Day WORM ICT Logs</h3>
+                <p class="card-subtitle">NIC/NPL NTP-synced timestamps · Raw PAN/OTP/JWT scrubbed automatically.</p>
+              </div>
+              <button class="btn btn-danger btn-sm" onclick="raiseTestIncident()">Log Drill Incident (6h Timer)</button>
+            </div>
+            <div id="incidents-panel">Loading...</div>
+          </div>
+        </section>
+
+        <!-- TAB 5: DOUBLE-ENTRY LEDGER & AUDIT -->
+        <section id="tab-ledger" class="tab-panel hidden">
+          <div class="grid grid-4" style="margin-bottom:18px;" id="ledger-kpis"></div>
+
+          <div class="card" style="margin-bottom:18px;">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Append-Only Double-Entry Ledger (Integer Paise)</h3>
+                <p class="card-subtitle">SQLite triggers block UPDATE &amp; DELETE. SUM(DEBIT) == SUM(CREDIT).</p>
+              </div>
+              <button class="btn btn-outline btn-sm" onclick="refreshAll()">Refresh</button>
+            </div>
+            <div id="ledger-table-wrap" class="table-wrap">Loading...</div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Immutable Audit Trail</h3>
+                <p class="card-subtitle">NIC/NPL UTC-synced state transitions.</p>
+              </div>
+            </div>
+            <div id="audit-table-wrap" class="table-wrap">Loading...</div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Mandatory RBI Compliance Footer -->
+      <footer class="compliance-footer">
+        <div id="footer-caveat"><strong>RBI Mandatory Caveat:</strong> Loading...</div>
+        <div id="footer-gro" style="margin-top:6px;">GRO: Loading...</div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom App Bar -->
+  <nav class="mobile-nav" aria-label="Mobile Navigation">
+    <button class="mobile-nav-btn active" data-tab="overview">🏠<span>Home</span></button>
+    <button class="mobile-nav-btn" data-tab="borrower">🎓<span>Borrow</span></button>
+    <button class="mobile-nav-btn" data-tab="lender">💼<span>Lend</span></button>
+    <button class="mobile-nav-btn" data-tab="compliance">🛡️<span>Admin</span></button>
+    <button class="mobile-nav-btn" data-tab="ledger">📒<span>Ledger</span></button>
+  </nav>
+
+  <!-- Notifications Slide-Over Drawer -->
+  <div class="drawer-backdrop" id="notif-drawer">
+    <div class="drawer-panel">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Actionable Alerts</h3>
+          <p class="card-subtitle">e-Signs, T-3/T-1 repayments, Escrow &amp; SLA notices</p>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="closeNotifDrawer()">Close</button>
+      </div>
+      <div id="notif-list">Loading...</div>
+    </div>
+  </div>
+
+  <!-- Loan Inspector Modal -->
+  <div class="modal-backdrop" id="loan-detail-modal">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title" id="ld-title">Loan Inspector</h3>
+          <p class="card-subtitle" id="ld-subtitle">Lifecycle, EMI Schedule &amp; Dual-Escrow Audit</p>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="closeLoanDetailModal()">Close</button>
+      </div>
+      <div id="ld-body">Loading...</div>
+    </div>
+  </div>
+
+  <!-- Onboarding / Campus KYC Modal -->
+  <div class="modal-backdrop" id="kyc-modal">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Campus Onboarding &amp; KYC Verification</h3>
+          <p class="card-subtitle">Strict 18+ DPDP Gate · College Email OTP · PAN &amp; Penny-Drop Bank Verification</p>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="closeKycModal()">Close</button>
+      </div>
+
+      <div class="alert alert-info" style="font-size:12px;">
+        <strong>DPDP Privacy Notice:</strong> PeerQuad requests <strong>zero</strong> access to contacts, SMS inbox, call logs, or GPS.
+      </div>
+
+      <form id="kyc-register-form" class="form-grid">
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="reg-role">Role</label>
+            <select id="reg-role">
+              <option value="BORROWER">Student Borrower</option>
+              <option value="LENDER">Peer / Alumni Lender</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="reg-dob">Date of Birth (18+ Mandatory)</label>
+            <input type="date" id="reg-dob" value="2004-05-15" required />
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="reg-name">Full Name (as per PAN)</label>
+            <input type="text" id="reg-name" placeholder="Riya Deshpande" required />
+          </div>
+          <div>
+            <label class="field-label" for="reg-college">College / Institute</label>
+            <input type="text" id="reg-college" placeholder="IIT Madras" required />
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="reg-email">College Email (.ac.in / .edu)</label>
+            <input type="email" id="reg-email" placeholder="riya@iitm.ac.in" required />
+          </div>
+          <div style="display:flex;align-items:end;">
+            <button type="button" class="btn btn-outline" id="send-otp-btn" style="width:100%;">Send Email OTP (Max 3/10m)</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="reg-otp">6-Digit OTP</label>
+            <input type="text" id="reg-otp" placeholder="Enter OTP" required />
+          </div>
+          <div>
+            <label class="field-label" for="reg-pan">PAN Number</label>
+            <input type="text" id="reg-pan" placeholder="ABCDE1234F" maxlength="10" required />
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
+            <label class="field-label" for="reg-bank">Bank Account (Penny-Drop ₹1)</label>
+            <input type="text" id="reg-bank" placeholder="918273645599" required />
+          </div>
+          <div>
+            <label class="field-label" for="reg-ifsc">IFSC Code</label>
+            <input type="text" id="reg-ifsc" placeholder="SBIN0001109" maxlength="11" required />
+          </div>
+        </div>
+        <div class="form-row" id="student-extra-fields">
+          <div>
+            <label class="field-label" for="reg-year">Academic Year</label>
+            <select id="reg-year">
+              <option value="1">1st Year</option>
+              <option value="2" selected>2nd Year</option>
+              <option value="3">3rd Year</option>
+              <option value="4">4th Year / PG</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="reg-allowance">Monthly Allowance + Stipend (₹)</label>
+            <input type="number" id="reg-allowance" value="12000" min="0" />
+          </div>
+        </div>
+        <label style="display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--text-muted);">
+          <input type="checkbox" id="reg-consent" style="width:auto;margin-top:3px;" checked required />
+          <span>I give explicit DPDP Act 2023 consent for College Email OTP, PAN, ₹1 Penny-Drop Bank verification, and Account Aggregator scoring.</span>
+        </label>
+        <button type="submit" class="btn btn-primary">Verify Identity &amp; Create Account</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

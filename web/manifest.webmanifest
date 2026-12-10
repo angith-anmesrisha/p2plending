@@ -1,0 +1,17 @@
+{
+  "name": "PeerQuad — Campus P2P Micro-Lending",
+  "short_name": "PeerQuad",
+  "description": "RBI-compliant campus peer-to-peer micro-lending app (₹500–₹50,000) with dual-escrow T+1 settlement.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
