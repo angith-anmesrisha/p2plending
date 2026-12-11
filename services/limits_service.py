@@ -1,15 +1,18 @@
-"""Real-time RBI & Campus Limits Engine (enforced server-side inside DB transactions)."""
+"""Real-time RBI, Progressive KYC & Campus Limits Engine (enforced server-side inside DB transactions)."""
 
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime
+from datetime import date
 
 from peerquad.config import (
     CAMPUS_MAX_BORROWER_CAP_PAISE,
     CAMPUS_MAX_TENURE_DAYS,
     CAMPUS_MIN_LOAN_PAISE,
     CAMPUS_MIN_TENURE_DAYS,
+    KYC_TIER1_MAX_LOAN_PAISE,
+    KYC_TIER2_MAX_LOAN_PAISE,
+    KYC_TIER3_MAX_LOAN_PAISE,
     MIN_LENDER_SLICE_PAISE,
     RBI_AGGREGATE_BORROWER_CAP_PAISE,
     RBI_AGGREGATE_LENDER_CAP_PAISE,
@@ -23,7 +26,7 @@ from peerquad.config import (
 
 
 class LimitViolationError(ValueError):
-    """Raised when a transaction violates RBI NBFC-P2P, DPDP 18+, or campus limits."""
+    """Raised when a transaction violates RBI NBFC-P2P, DPDP 18+, Progressive KYC, or campus limits."""
 
     def __init__(self, code: str, message: str, status_code: int = 422) -> None:
         super().__init__(message)
@@ -61,7 +64,7 @@ def validate_loan_request_limits(
     principal_paise: int,
     tenure_days: int,
 ) -> None:
-    """Validate borrower eligibility, tenure, progressive cap, and RBI aggregate borrower cap."""
+    """Validate borrower eligibility, tenure, progressive KYC tier, progressive cap, and RBI aggregate cap."""
     if not isinstance(principal_paise, int) or isinstance(principal_paise, bool):
         raise LimitViolationError("INVALID_AMOUNT", "Principal must be an integer in paise.", 400)
     if principal_paise < CAMPUS_MIN_LOAN_PAISE:
@@ -92,10 +95,10 @@ def validate_loan_request_limits(
         raise LimitViolationError("ACCOUNT_ERASED", "This account has been erased under DPDP.", 403)
     if not user["age_verified"] or (user["dob"] and compute_age_years(user["dob"]) < 18):
         raise LimitViolationError("UNDERAGE_BLOCKED", "18+ age verification is mandatory before borrowing.", 422)
-    if user["kyc_status"] != "VERIFIED" or not user["penny_drop_verified"]:
+    if user["kyc_status"] != "VERIFIED":
         raise LimitViolationError(
             "KYC_REQUIRED",
-            "Complete Campus KYC (college email OTP, PAN, and penny-drop bank verification) before requesting a loan.",
+            "Complete Campus KYC (college email OTP, PAN, and UPI VPA or bank verification) before requesting a loan.",
             422,
         )
     if not user["cross_platform_certified_at"]:
@@ -104,10 +107,6 @@ def validate_loan_request_limits(
             "Sign the RBI cross-platform borrowing exposure self-certification before requesting a loan.",
             422,
         )
-
-    profile = conn.execute("SELECT * FROM student_profiles WHERE user_id = ?", (borrower_id,)).fetchone()
-    unlocked_cap = int(profile["unlocked_limit_paise"]) if profile else CAMPUS_MAX_BORROWER_CAP_PAISE
-    effective_campus_cap = min(unlocked_cap, CAMPUS_MAX_BORROWER_CAP_PAISE)
 
     active_row = conn.execute(
         """
@@ -119,6 +118,33 @@ def validate_loan_request_limits(
         (borrower_id,),
     ).fetchone()
     active_internal = int(active_row["active_principal"])
+
+    # Progressive KYC Tier Gate
+    kyc_tier = user["kyc_tier"] if "kyc_tier" in user.keys() and user["kyc_tier"] else "TIER_3_FULL"
+    if kyc_tier == "TIER_1_LIGHT":
+        if active_internal + principal_paise > KYC_TIER1_MAX_LOAN_PAISE:
+            raise LimitViolationError(
+                "KYC_TIER_UPGRADE_REQUIRED",
+                f"Tier 1 Light KYC (Email + PAN + UPI) supports up to {format_inr(KYC_TIER1_MAX_LOAN_PAISE)}. Complete ₹1 Bank Penny-Drop (Tier 2) or Account Aggregator (Tier 3) to unlock higher limits.",
+                422,
+            )
+    else:
+        if not user["penny_drop_verified"]:
+            raise LimitViolationError(
+                "KYC_REQUIRED",
+                "Complete ₹1 Bank Penny-Drop verification before requesting Tier 2/3 loans.",
+                422,
+            )
+        if kyc_tier == "TIER_2_BANK" and active_internal + principal_paise > KYC_TIER2_MAX_LOAN_PAISE:
+            raise LimitViolationError(
+                "KYC_TIER_UPGRADE_REQUIRED",
+                f"Tier 2 KYC (Bank Penny-Drop) supports up to {format_inr(KYC_TIER2_MAX_LOAN_PAISE)}. Complete Sahamati Account Aggregator & Aadhaar e-Sign (Tier 3) to unlock up to {format_inr(KYC_TIER3_MAX_LOAN_PAISE)}.",
+                422,
+            )
+
+    profile = conn.execute("SELECT * FROM student_profiles WHERE user_id = ?", (borrower_id,)).fetchone()
+    unlocked_cap = int(profile["unlocked_limit_paise"]) if profile else CAMPUS_MAX_BORROWER_CAP_PAISE
+    effective_campus_cap = min(unlocked_cap, CAMPUS_MAX_BORROWER_CAP_PAISE)
 
     if active_internal + principal_paise > CAMPUS_MAX_BORROWER_CAP_PAISE:
         raise LimitViolationError(
@@ -138,7 +164,7 @@ def validate_loan_request_limits(
     if active_internal + external_exp + principal_paise > RBI_AGGREGATE_BORROWER_CAP_PAISE:
         raise LimitViolationError(
             "RBI_AGGREGATE_BORROWER_CAP_EXCEEDED",
-            f"Exceeds RBI ₹10,00,000 aggregate borrower cap across platforms.",
+            "Exceeds RBI ₹10,00,000 aggregate borrower cap across platforms.",
             422,
         )
 

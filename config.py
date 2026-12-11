@@ -57,12 +57,18 @@ PROHIBITED_MARKETING_PHRASES = [
 
 # Monetary & Regulatory Hard Limits (ALL CURRENCY IN INTEGER PAISE: 1 INR = 100 PAISE)
 PAISE_PER_INR = 100
-CAMPUS_MIN_LOAN_PAISE = 50_000                 # ₹500
+CAMPUS_MIN_LOAN_PAISE = 100_000                # ₹1,000 floor for positive unit economics
 CAMPUS_STARTER_CAP_PAISE = 200_000             # ₹2,000 (Cycle 1 starter limit)
 CAMPUS_TIER2_CAP_PAISE = 1_000_000             # ₹10,000 (after 1 clean repayment)
 CAMPUS_TIER3_CAP_PAISE = 2_500_000             # ₹25,000 (after 2 clean repayments)
 CAMPUS_MAX_BORROWER_CAP_PAISE = 5_000_000      # ₹50,000 max campus & single-pair cap
-MIN_LENDER_SLICE_PAISE = 50_000                # ₹500 slice diversification
+MIN_LENDER_SLICE_PAISE = 100_000               # ₹1,000 minimum slice diversification
+
+# Progressive KYC Tier Thresholds
+KYC_TIERS = ("TIER_1_LIGHT", "TIER_2_BANK", "TIER_3_FULL")
+KYC_TIER1_MAX_LOAN_PAISE = 300_000             # ₹3,000 max for Tier 1 (College Email + PAN + UPI VPA)
+KYC_TIER2_MAX_LOAN_PAISE = 1_000_000           # ₹10,000 max for Tier 2 (+ ₹1 Bank Penny-Drop)
+KYC_TIER3_MAX_LOAN_PAISE = 5_000_000           # ₹50,000 max for Tier 3 (+ Account Aggregator + Aadhaar e-Sign)
 
 RBI_SINGLE_PAIR_CAP_PAISE = 5_000_000          # ₹50,000 single lender-to-borrower cap
 RBI_AGGREGATE_BORROWER_CAP_PAISE = 100_000_000 # ₹10,00,000 aggregate borrower cap

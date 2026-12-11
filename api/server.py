@@ -55,6 +55,7 @@ from peerquad.services.auth_service import (
     request_email_otp,
     resolve_session_user,
     sign_lender_risk_declaration,
+    upgrade_user_kyc_tier,
 )
 from peerquad.services.compliance_service import (
     ComplianceActionError,
@@ -78,7 +79,9 @@ from peerquad.services.ledger_service import get_ledger_integrity_summary
 from peerquad.services.limits_service import LimitViolationError
 from peerquad.services.loan_service import (
     auto_diversify_lender_portfolio,
+    build_recommended_shortlist,
     calculate_loan_pricing,
+    confirm_shortlist_matches,
     create_loan_request,
     esign_loan,
     evaluate_repayment_reminders,
@@ -279,8 +282,20 @@ class RegisterHandler(BaseAPIHandler):
         try:
             data = validate_strict_payload(
                 self.request.body,
-                {"email", "role", "full_name", "dob", "college_name", "pan_number", "bank_account_number", "bank_ifsc", "otp_code"},
-                {"acquisition_source", "academic_year", "student_id_ref", "monthly_allowance_paise", "stipend_paise", "inflow_day_of_month", "aa_consent"},
+                {"email", "role", "full_name", "dob", "college_name", "pan_number", "otp_code"},
+                {
+                    "bank_account_number",
+                    "bank_ifsc",
+                    "upi_vpa",
+                    "kyc_tier",
+                    "acquisition_source",
+                    "academic_year",
+                    "student_id_ref",
+                    "monthly_allowance_paise",
+                    "stipend_paise",
+                    "inflow_day_of_month",
+                    "aa_consent",
+                },
             )
             with self.db.serializable_tx() as conn:
                 user_res = register_and_verify_user(
@@ -291,9 +306,11 @@ class RegisterHandler(BaseAPIHandler):
                     dob=str(data["dob"]),
                     college_name=str(data["college_name"]),
                     pan_number=str(data["pan_number"]),
-                    bank_account_number=str(data["bank_account_number"]),
-                    bank_ifsc=str(data["bank_ifsc"]),
-                    acquisition_source=str(data.get("acquisition_source", "CAMPUS_ORGANIC")),
+                    bank_account_number=data.get("bank_account_number"),
+                    bank_ifsc=data.get("bank_ifsc"),
+                    upi_vpa=data.get("upi_vpa"),
+                    kyc_tier=data.get("kyc_tier"),
+                    acquisition_source=str(data.get("acquisition_source", "OPEN_RETAIL_WEB")),
                     academic_year=int(data.get("academic_year", 2)),
                     student_id_ref=str(data.get("student_id_ref", "")),
                     monthly_allowance_paise=int(data.get("monthly_allowance_paise", 800_000)),
@@ -306,6 +323,32 @@ class RegisterHandler(BaseAPIHandler):
                 session = create_session(conn, user_id=user_res["id"])
                 self.set_cookie("pq_session", session["token"], httponly=True, samesite="Strict")
                 self.write_json({"user": user_res, "session": session}, 201)
+        except Exception as exc:
+            self.handle_error(exc)
+
+
+class KycUpgradeHandler(BaseAPIHandler):
+    """Progressive KYC step-up endpoint (TIER_1_LIGHT -> TIER_2_BANK -> TIER_3_FULL)."""
+
+    def post(self) -> None:
+        try:
+            data = validate_strict_payload(
+                self.request.body,
+                {"target_tier"},
+                {"bank_account_number", "bank_ifsc", "aa_consent"},
+            )
+            with self.db.serializable_tx() as conn:
+                user = self.require_user(conn)
+                res = upgrade_user_kyc_tier(
+                    conn,
+                    user_id=user["id"],
+                    target_tier=str(data["target_tier"]),
+                    bank_account_number=data.get("bank_account_number"),
+                    bank_ifsc=data.get("bank_ifsc"),
+                    aa_consent=bool(data.get("aa_consent", False)),
+                    ip_address=self.client_ip(),
+                )
+                self.write_json(res, 200)
         except Exception as exc:
             self.handle_error(exc)
 
@@ -372,7 +415,7 @@ class MeHandler(BaseAPIHandler):
                         "score": ts.score,
                         "grade": ts.grade,
                         "apr_bps": ts.apr_bps,
-                        "unlocked_limit_paise": ts.unlocked_limit_paise,
+                        "unlocked_limit_paise": int(profile["unlocked_limit_paise"]),
                         "breakdown": ts.breakdown,
                         "next_unlock_hint": ts.next_unlock_hint,
                     }
@@ -879,14 +922,91 @@ class AuditExportHandler(BaseAPIHandler):
             self.handle_error(exc)
 
 
+class LenderShortlistPreviewHandler(BaseAPIHandler):
+    """Step 1 of RBI-compliant matching: build non-binding shortlist for lender review."""
+
+    def post(self) -> None:
+        try:
+            data = validate_strict_payload(
+                self.request.body,
+                {"total_budget_paise"},
+                {"max_slice_per_loan_paise", "min_grade"},
+            )
+            with self.db.read_conn() as conn:
+                user = self.require_user(conn, {"LENDER"})
+                res = build_recommended_shortlist(
+                    conn,
+                    lender_id=user["id"],
+                    total_budget_paise=int(data["total_budget_paise"]),
+                    max_slice_per_loan_paise=int(data.get("max_slice_per_loan_paise", 200_000)),
+                    min_grade=str(data.get("min_grade", "C")),
+                )
+                self.write_json(res, 200)
+        except Exception as exc:
+            self.handle_error(exc)
+
+
+class LenderShortlistConfirmHandler(BaseAPIHandler):
+    """Step 2 of RBI-compliant matching: execute matches ONLY for explicitly lender-checked loans."""
+
+    def post(self) -> None:
+        try:
+            idem = self.require_idempotency_key()
+            data = validate_strict_payload(self.request.body, {"selections"}, set())
+            raw_selections = data["selections"]
+            if not isinstance(raw_selections, list) or not raw_selections:
+                raise LimitViolationError("EMPTY_SELECTION", "selections must be a non-empty list of approved loans.", 422)
+
+            cleaned_selections = []
+            for item in raw_selections:
+                if not isinstance(item, dict) or set(item.keys()) != {"loan_request_id", "slice_paise"}:
+                    raise LimitViolationError(
+                        "INVALID_SELECTION_ITEM",
+                        "Each selection item must contain exactly 'loan_request_id' and 'slice_paise'.",
+                        400,
+                    )
+                cleaned_selections.append(
+                    {
+                        "loan_request_id": str(item["loan_request_id"]),
+                        "slice_paise": int(item["slice_paise"]),
+                    }
+                )
+
+            with self.db.serializable_tx() as conn:
+                user = self.require_user(conn, {"LENDER"})
+                cached = get_idempotent_response(conn, key=idem, endpoint="POST:/api/lender/shortlist-confirm", actor_id=user["id"])
+                if cached:
+                    self.write_json(cached[1], cached[0])
+                    return
+                res = confirm_shortlist_matches(
+                    conn,
+                    lender_id=user["id"],
+                    selections=cleaned_selections,
+                    ip_address=self.client_ip(),
+                )
+                save_idempotent_response(
+                    conn,
+                    key=idem,
+                    endpoint="POST:/api/lender/shortlist-confirm",
+                    actor_id=user["id"],
+                    status_code=201,
+                    body=res,
+                )
+                self.write_json(res, 201)
+        except Exception as exc:
+            self.handle_error(exc)
+
+
 class LenderAutoDiversifyHandler(BaseAPIHandler):
+    """Legacy route: blocks blind algorithmic allocation unless explicit approved_loan_ids are supplied."""
+
     def post(self) -> None:
         try:
             idem = self.require_idempotency_key()
             data = validate_strict_payload(
                 self.request.body,
                 {"total_budget_paise"},
-                {"max_slice_per_loan_paise", "min_grade"},
+                {"max_slice_per_loan_paise", "min_grade", "approved_loan_ids"},
             )
             with self.db.serializable_tx() as conn:
                 user = self.require_user(conn, {"LENDER"})
@@ -900,6 +1020,7 @@ class LenderAutoDiversifyHandler(BaseAPIHandler):
                     total_budget_paise=int(data["total_budget_paise"]),
                     max_slice_per_loan_paise=int(data.get("max_slice_per_loan_paise", 200_000)),
                     min_grade=str(data.get("min_grade", "C")),
+                    approved_loan_ids=data.get("approved_loan_ids"),
                     ip_address=self.client_ip(),
                 )
                 save_idempotent_response(
@@ -968,9 +1089,12 @@ def create_app(db_path: str | Path | None = None, seed: bool = True) -> tornado.
         (r"/api/public/overview", PublicOverviewHandler),
         (r"/api/auth/otp/request", OtpRequestHandler),
         (r"/api/auth/register", RegisterHandler),
+        (r"/api/auth/kyc-upgrade", KycUpgradeHandler),
         (r"/api/auth/demo-login", DemoLoginHandler),
         (r"/api/auth/me", MeHandler),
         (r"/api/lender/risk-declaration", LenderRiskDeclarationHandler),
+        (r"/api/lender/shortlist-preview", LenderShortlistPreviewHandler),
+        (r"/api/lender/shortlist-confirm", LenderShortlistConfirmHandler),
         (r"/api/lender/auto-diversify", LenderAutoDiversifyHandler),
         (r"/api/notifications", NotificationsHandler),
         (r"/api/loans/preview", LoanPreviewHandler),
@@ -1013,7 +1137,7 @@ def run_server(port: int | None = None) -> None:
     app = create_app()
     app.listen(port_num, address=host)
     lan_ip = _get_lan_ip()
-    print(f"PeerQuad Desktop URL: http://127.0.0.1:{port_num} ({CLOUD_REGION})")
+    print(f"PeerQuad Desktop URL: [http://127.0.0.1](http://127.0.0.1):{port_num} ({CLOUD_REGION})")
     print(f"PeerQuad Mobile URL : http://{lan_ip}:{port_num} (Same Wi-Fi)")
     tornado.ioloop.IOLoop.current().start()
 

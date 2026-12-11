@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta
 
 from peerquad.config import (
@@ -34,6 +35,52 @@ class ComplianceActionError(ValueError):
         self.code = code
         self.message = message
         self.status_code = status_code
+
+
+def validate_explicit_lender_consent(approved_loan_ids: list[str] | None, loan_request_id: str) -> None:
+    """
+    Enforce RBI NBFC-P2P Master Directions (2024/2025):
+    Lenders must explicitly select and approve each individual borrower request;
+    blind algorithmic auto-allocation is prohibited.
+    """
+    if not approved_loan_ids or loan_request_id not in set(approved_loan_ids):
+        raise ComplianceActionError(
+            "EXPLICIT_LENDER_APPROVAL_REQUIRED",
+            f"RBI NBFC-P2P Compliance: Lender must explicitly review and approve loan {loan_request_id} before matching.",
+            422,
+        )
+
+
+def audit_anti_cug_compliance(conn: sqlite3.Connection) -> dict:
+    """
+    Verify open-marketplace lender eligibility (Anti-Closed User Group rule):
+    Any KYC-verified Indian resident may lend; .ac.in/.edu checks apply only as borrower trust signals.
+    """
+    lenders = conn.execute(
+        "SELECT id, college_name, acquisition_source FROM users WHERE role = 'LENDER' AND erased_at IS NULL"
+    ).fetchall()
+    total_lenders = len(lenders)
+    warnings: list[str] = []
+
+    top_source_share_pct = 0.0
+    if total_lenders > 0:
+        source_counts = Counter((r["acquisition_source"] or "UNKNOWN") for r in lenders)
+        top_count = source_counts.most_common(1)[0][1]
+        top_source_share_pct = round((top_count / total_lenders) * 100, 2)
+        if total_lenders >= 5 and top_source_share_pct > 80.0:
+            warnings.append(
+                f"Single acquisition channel accounts for {top_source_share_pct}% of lenders; expand open retail onboarding to avoid CUG concentration."
+            )
+
+    return {
+        "is_compliant": len(warnings) == 0,
+        "lender_eligibility_policy": "OPEN_ANY_KYC_VERIFIED_INDIAN_RESIDENT",
+        "campus_domain_role": "BORROWER_TRUST_SIGNAL_ONLY",
+        "algorithmic_auto_invest": "PROHIBITED_EXPLICIT_SHORTLIST_ONLY",
+        "active_lenders_count": total_lenders,
+        "top_acquisition_share_pct": top_source_share_pct,
+        "warnings": warnings,
+    }
 
 
 def run_three_way_reconciliation(
@@ -167,7 +214,6 @@ def get_public_npa_and_rbi_returns(conn: sqlite3.Connection) -> dict:
     open_grievances = conn.execute("SELECT COUNT(*) AS cnt FROM grievance_tickets WHERE status != 'RESOLVED'").fetchone()["cnt"]
     total_grievances = conn.execute("SELECT COUNT(*) AS cnt FROM grievance_tickets").fetchone()["cnt"]
 
-    # Anti-CUG acquisition source distribution
     acq_rows = conn.execute(
         "SELECT acquisition_source, COUNT(*) AS cnt FROM users WHERE role IN ('BORROWER', 'LENDER') GROUP BY acquisition_source"
     ).fetchall()
@@ -184,9 +230,11 @@ def get_public_npa_and_rbi_returns(conn: sqlite3.Connection) -> dict:
             "closed_loans_count": closed_count,
             "grievances_total": int(total_grievances),
             "grievances_open": int(open_grievances),
-            "leverage_ratio": 0.0,  # P2P platform acts purely as intermediary, zero balance-sheet leverage
+            "leverage_ratio": 0.0,
+            "lsp_fee_routing": "PARTNER_NBFC_ESCROW_LSP_INVOICE",
         },
         "acquisition_diversity": [dict(a) for a in acq_rows],
+        "anti_cug_audit": audit_anti_cug_compliance(conn),
     }
 
 
@@ -228,7 +276,7 @@ def decide_maker_request(
     *,
     request_id: str,
     checker_id: str,
-    decision: str,  # 'APPROVED' or 'REJECTED'
+    decision: str,
 ) -> dict:
     """Enforce two-person Maker-Checker rule: checker_id MUST NOT equal maker_id."""
     if decision not in ("APPROVED", "REJECTED"):
@@ -316,7 +364,11 @@ def create_grievance(
         to_state="OPEN",
         metadata={"category": category, "gro": GRO_NAME},
     )
-    return {"id": ticket_id, "status": "OPEN", "gro_contact": {"name": GRO_NAME, "email": GRO_EMAIL, "phone": GRO_PHONE, "rbi_ombudsman": RBI_OMBUDSMAN_URL}}
+    return {
+        "id": ticket_id,
+        "status": "OPEN",
+        "gro_contact": {"name": GRO_NAME, "email": GRO_EMAIL, "phone": GRO_PHONE, "rbi_ombudsman": RBI_OMBUDSMAN_URL},
+    }
 
 
 def sweep_grievance_sla(conn: sqlite3.Connection) -> dict:
@@ -380,7 +432,13 @@ def erase_user_personal_data(conn: sqlite3.Connection, *, user_id: str, actor_id
         (
             vault_id,
             user_id,
-            json.dumps({"pan_masked": user["pan_masked"], "bank_account_masked": user["bank_account_masked"], "kyc_status": user["kyc_status"]}),
+            json.dumps(
+                {
+                    "pan_masked": user["pan_masked"],
+                    "bank_account_masked": user["bank_account_masked"],
+                    "kyc_status": user["kyc_status"],
+                }
+            ),
             retain_until,
             now_iso,
         ),

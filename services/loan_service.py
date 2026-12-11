@@ -11,11 +11,13 @@ from peerquad.config import (
     FIXED_PLATFORM_FEE_BPS,
     LOAN_PURPOSE_CATEGORIES,
     MIN_LENDER_SLICE_PAISE,
+    PARTNER_NBFC_NAME,
     T_PLUS_1_SECONDS,
     ntp_utc_iso,
     ntp_utc_now,
 )
 from peerquad.services.audit_service import record_audit
+from peerquad.services.compliance_service import validate_explicit_lender_consent
 from peerquad.services.escrow_service import validate_escrow_segregation
 from peerquad.services.ledger_service import LedgerPosting, post_double_entry
 from peerquad.services.limits_service import (
@@ -150,7 +152,7 @@ def match_loan_slice(
     slice_paise: int,
     ip_address: str = "127.0.0.1",
 ) -> dict:
-    """Match a lender's slice (min ₹500) to a student loan request under RBI Limits Engine."""
+    """Match a lender's explicit slice (min ₹500) to a specific borrower loan request under RBI Limits Engine."""
     loan = validate_match_limits(
         conn,
         lender_id=lender_id,
@@ -295,7 +297,8 @@ def process_repayment(
 ) -> dict:
     """
     Accept borrower repayment into BORROWERS_ESCROW, split pro-rata across multi-lenders
-    (principal + interest), settle fixed upfront fee receivable, and trigger T+1 payout.
+    (principal + interest), route facilitation fee to Partner NBFC-P2P escrow for invoiced
+    LSP settlement, and trigger T+1 payout.
     """
     if not isinstance(amount_paise, int) or isinstance(amount_paise, bool) or amount_paise <= 0:
         raise LimitViolationError("INVALID_AMOUNT", "Repayment amount must be positive integer paise.", 400)
@@ -371,13 +374,12 @@ def process_repayment(
         ),
     ]
 
-    # 2. Pro-rata allocation across Fee Receivable (upfront fee), Principal, and Interest
+    # 2. Pro-rata allocation across Partner NBFC Fee Escrow, Principal, and Interest
     total_fee = int(loan["platform_fee_paise"])
     total_principal = int(loan["principal_paise"])
     total_interest = int(loan["interest_paise"])
     total_contract = int(loan["total_repayment_paise"])
 
-    # Deterministic integer pro-rata split with remainder absorbed cleanly
     fee_share = (amount_paise * total_fee) // total_contract
     interest_share = (amount_paise * total_interest) // total_contract
     principal_share = amount_paise - fee_share - interest_share
@@ -386,16 +388,16 @@ def process_repayment(
         postings.extend(
             [
                 LedgerPosting(
-                    account_code="PLATFORM_BANK_FEE_COLLECTION",
+                    account_code="NBFC_PARTNER_FEE_ESCROW",
                     entry_type="DEBIT",
                     amount_paise=fee_share,
-                    narration=f"Settle fixed facilitation fee from BORROWERS_ESCROW ({loan_request_id})",
+                    narration=f"Route facilitation fee to {PARTNER_NBFC_NAME} escrow for invoiced LSP settlement ({loan_request_id})",
                 ),
                 LedgerPosting(
                     account_code=f"FEE_RECEIVABLE:{loan_request_id}",
                     entry_type="CREDIT",
                     amount_paise=fee_share,
-                    narration=f"Clear fee receivable on {loan_request_id}",
+                    narration=f"Clear Partner NBFC fee receivable on {loan_request_id}",
                 ),
             ]
         )
@@ -462,7 +464,6 @@ def process_repayment(
                 ]
             )
 
-    # Clear BORROWERS_ESCROW outbound payout
     postings.extend(
         [
             LedgerPosting(
@@ -510,7 +511,6 @@ def process_repayment(
         postings=postings,
     )
 
-    # Allocate payment sequentially across unpaid installments
     left_to_apply = amount_paise
     for inst in installments:
         if left_to_apply <= 0:
@@ -539,7 +539,6 @@ def process_repayment(
         )
         conn.execute("UPDATE loan_matches SET status = 'REPAID' WHERE loan_request_id = ?", (loan_request_id,))
 
-        # Update borrower repayment streak & recalculate Campus Trust Score + unlocked tier!
         prof = conn.execute("SELECT * FROM student_profiles WHERE user_id = ?", (loan["borrower_id"],)).fetchone()
         b_user = conn.execute("SELECT * FROM users WHERE id = ?", (loan["borrower_id"],)).fetchone()
         if prof and b_user:
@@ -586,6 +585,7 @@ def process_repayment(
             "amount_paise": amount_paise,
             "fully_paid": fully_paid,
             "ledger_tx_id": tx_id,
+            "fee_routing": "NBFC_PARTNER_FEE_ESCROW",
             "pro_rata_payouts": lender_payouts,
         },
         ip_address=ip_address,
@@ -647,7 +647,6 @@ def get_loan_detail_for_user(conn: sqlite3.Connection, *, loan_request_id: str, 
     matches = conn.execute("SELECT * FROM loan_matches WHERE loan_request_id = ? ORDER BY created_at", (loan_request_id,)).fetchall()
     matched_lender_ids = {m["lender_id"] for m in matches}
 
-    # Anti-BOLA check
     is_owner = loan["borrower_id"] == viewer_id
     is_matched_lender = viewer_id in matched_lender_ids
     is_open_marketplace_lender = viewer_role == "LENDER" and loan["status"] in ("REQUESTED", "MATCHED")
@@ -666,7 +665,6 @@ def get_loan_detail_for_user(conn: sqlite3.Connection, *, loan_request_id: str, 
     ).fetchall()
     escrows = conn.execute("SELECT * FROM escrow_instructions WHERE loan_request_id = ? ORDER BY created_at", (loan_request_id,)).fetchall()
 
-    # Asymmetric Privacy: hide lender identity from borrower!
     sanitized_matches = []
     for idx, m in enumerate(matches, start=1):
         m_dict = dict(m)
@@ -688,30 +686,31 @@ def get_loan_detail_for_user(conn: sqlite3.Connection, *, loan_request_id: str, 
     }
 
 
-def auto_diversify_lender_portfolio(
+def build_recommended_shortlist(
     conn: sqlite3.Connection,
     *,
     lender_id: str,
     total_budget_paise: int,
     max_slice_per_loan_paise: int = 200_000,
     min_grade: str = "C",
-    ip_address: str = "127.0.0.1",
 ) -> dict:
     """
-    Auto-diversify a lender's budget across multiple open verified student loans in ₹500+ slices,
-    enforcing every RBI Limits Engine check on each match.
+    Step 1 of RBI-Compliant Shortlist Flow:
+    Builds a non-binding candidate cart matching the lender's filter preferences without
+    locking funds or creating matches until the lender explicitly reviews and confirms each borrower.
     """
     if not isinstance(total_budget_paise, int) or total_budget_paise < MIN_LENDER_SLICE_PAISE:
-        raise LimitViolationError("INVALID_BUDGET", "Diversification budget must be at least ₹500.", 422)
+        raise LimitViolationError("INVALID_BUDGET", "Shortlist budget must be at least ₹500.", 422)
 
     grade_order = {"A": 1, "B": 2, "C": 3, "D": 4}
     max_rank = grade_order.get(min_grade.upper(), 3)
 
     open_loans = conn.execute(
         """
-        SELECT lr.*, sp.risk_grade
+        SELECT lr.*, sp.risk_grade, sp.campus_trust_score, u.full_name AS borrower_name, u.college_name
         FROM loan_requests lr
         LEFT JOIN student_profiles sp ON sp.user_id = lr.borrower_id
+        LEFT JOIN users u ON u.id = lr.borrower_id
         WHERE lr.status IN ('REQUESTED', 'MATCHED')
           AND lr.borrower_id != ?
           AND lr.funded_paise < lr.principal_paise
@@ -721,7 +720,7 @@ def auto_diversify_lender_portfolio(
     ).fetchall()
 
     remaining_budget = total_budget_paise
-    allocated = []
+    shortlist_items = []
     skipped = []
     slice_cap = max(MIN_LENDER_SLICE_PAISE, int(max_slice_per_loan_paise))
 
@@ -733,33 +732,152 @@ def auto_diversify_lender_portfolio(
             continue
         needed = int(lr["principal_paise"]) - int(lr["funded_paise"])
         target_slice = min(remaining_budget, needed, slice_cap)
-        # Keep slices clean multiples of ₹100 where possible, minimum ₹500
         if target_slice < MIN_LENDER_SLICE_PAISE:
             continue
         try:
-            res = match_loan_slice(
+            validate_match_limits(
                 conn,
                 lender_id=lender_id,
                 loan_request_id=lr["id"],
                 slice_paise=target_slice,
-                ip_address=ip_address,
             )
-            allocated.append(res)
+            slice_pricing = calculate_loan_pricing(target_slice, int(lr["tenure_days"]), int(lr["apr_bps"]))
+            shortlist_items.append(
+                {
+                    "loan_request_id": lr["id"],
+                    "borrower_id": lr["borrower_id"],
+                    "borrower_name": lr["borrower_name"] or lr["borrower_id"],
+                    "college_name": lr["college_name"] or "Verified Institution",
+                    "purpose_category": lr["purpose_category"],
+                    "risk_grade": grade,
+                    "campus_trust_score": lr["campus_trust_score"],
+                    "tenure_days": int(lr["tenure_days"]),
+                    "apr_bps": int(lr["apr_bps"]),
+                    "recommended_slice_paise": target_slice,
+                    "expected_interest_paise": slice_pricing["interest_paise"],
+                }
+            )
             remaining_budget -= target_slice
         except LimitViolationError as exc:
             skipped.append({"loan_request_id": lr["id"], "reason": exc.message})
 
-    if not allocated:
+    if not shortlist_items:
         raise LimitViolationError(
-            "NO_ELIGIBLE_LOANS_MATCHED",
-            "No eligible open student requests could be matched within your budget/grade filters and RBI limits.",
+            "NO_ELIGIBLE_LOANS_FOUND",
+            "No open borrower requests matched your budget/rating filters and RBI exposure caps.",
             422,
         )
 
     return {
-        "allocated_count": len(allocated),
-        "total_deployed_paise": total_budget_paise - remaining_budget,
+        "mode": "PREVIEW_REQUIRES_EXPLICIT_APPROVAL",
+        "shortlist_count": len(shortlist_items),
+        "proposed_total_paise": total_budget_paise - remaining_budget,
         "unallocated_budget_paise": remaining_budget,
-        "matches": allocated,
+        "shortlist_items": shortlist_items,
         "skipped": skipped,
     }
+
+
+def confirm_shortlist_matches(
+    conn: sqlite3.Connection,
+    *,
+    lender_id: str,
+    selections: list[dict],
+    ip_address: str = "127.0.0.1",
+) -> dict:
+    """
+    Step 2 of RBI-Compliant Shortlist Flow:
+    Executes matches ONLY for individual borrower requests explicitly reviewed and selected by the lender.
+    """
+    if not selections:
+        raise LimitViolationError("EMPTY_SELECTION", "Select at least one borrower loan to confirm.", 422)
+
+    approved_ids = [str(item["loan_request_id"]) for item in selections if item.get("loan_request_id")]
+    matched = []
+    errors = []
+    total_deployed = 0
+
+    for item in selections:
+        loan_id = str(item.get("loan_request_id", ""))
+        slice_paise = int(item.get("slice_paise", 0))
+        validate_explicit_lender_consent(approved_ids, loan_id)
+        try:
+            res = match_loan_slice(
+                conn,
+                lender_id=lender_id,
+                loan_request_id=loan_id,
+                slice_paise=slice_paise,
+                ip_address=ip_address,
+            )
+            matched.append(res)
+            total_deployed += slice_paise
+        except LimitViolationError as exc:
+            errors.append({"loan_request_id": loan_id, "reason": exc.message})
+
+    if not matched:
+        raise LimitViolationError(
+            "SHORTLIST_CONFIRMATION_FAILED",
+            errors[0]["reason"] if errors else "None of the selected loans could be matched.",
+            422,
+        )
+
+    record_audit(
+        conn,
+        actor_id=lender_id,
+        actor_role="LENDER",
+        action="SHORTLIST_EXPLICITLY_CONFIRMED",
+        entity_type="LENDER_SHORTLIST",
+        entity_id=lender_id,
+        to_state="MATCHED",
+        metadata={"approved_loan_ids": [m["loan_request_id"] for m in matched], "total_deployed_paise": total_deployed},
+        ip_address=ip_address,
+    )
+
+    return {
+        "allocated_count": len(matched),
+        "total_deployed_paise": total_deployed,
+        "matches": matched,
+        "skipped": errors,
+    }
+
+
+def auto_diversify_lender_portfolio(
+    conn: sqlite3.Connection,
+    *,
+    lender_id: str,
+    total_budget_paise: int,
+    max_slice_per_loan_paise: int = 200_000,
+    min_grade: str = "C",
+    approved_loan_ids: list[str] | None = None,
+    ip_address: str = "127.0.0.1",
+) -> dict:
+    """
+    Backward-compatible entry point: blocks blind algorithmic allocation unless explicit
+    per-borrower approved_loan_ids are supplied after previewing build_recommended_shortlist().
+    """
+    if not approved_loan_ids:
+        raise LimitViolationError(
+            "ALGORITHMIC_AUTO_INVEST_PROHIBITED",
+            "RBI NBFC-P2P Master Directions prohibit blind algorithmic auto-invest. Generate a shortlist preview and submit explicit approved_loan_ids.",
+            422,
+        )
+
+    preview = build_recommended_shortlist(
+        conn,
+        lender_id=lender_id,
+        total_budget_paise=total_budget_paise,
+        max_slice_per_loan_paise=max_slice_per_loan_paise,
+        min_grade=min_grade,
+    )
+    approved_set = set(approved_loan_ids)
+    explicit_selections = [
+        {"loan_request_id": item["loan_request_id"], "slice_paise": item["recommended_slice_paise"]}
+        for item in preview["shortlist_items"]
+        if item["loan_request_id"] in approved_set
+    ]
+    return confirm_shortlist_matches(
+        conn,
+        lender_id=lender_id,
+        selections=explicit_selections,
+        ip_address=ip_address,
+    )

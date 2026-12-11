@@ -1,11 +1,10 @@
-"""Deterministic seed script: 5 verified students, 3 lenders, Admins (Maker & Checker), CISA Auditor, and lifecycle loans."""
+"""Deterministic seed script: 5 verified students (across Progressive KYC tiers), 3 lenders, Admins, Auditor, and lifecycle loans."""
 
 from __future__ import annotations
 
-import uuid
 from datetime import timedelta
 
-from peerquad.config import ntp_utc_iso, ntp_utc_now
+from peerquad.config import ntp_utc_now
 from peerquad.db.database import PeerQuadDB
 from peerquad.services.audit_service import record_audit
 from peerquad.services.auth_service import (
@@ -18,7 +17,7 @@ from peerquad.services.compliance_service import (
     run_three_way_reconciliation,
     sweep_grievance_sla,
 )
-from peerquad.services.crypto_service import hash_password, mask_bank_account, mask_pan
+from peerquad.services.crypto_service import hash_password
 from peerquad.services.escrow_service import disburse_from_lenders_escrow, fund_lenders_escrow
 from peerquad.services.loan_service import (
     create_loan_request,
@@ -51,13 +50,13 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                 INSERT INTO users (
                     id, email, role, full_name, dob, age_verified, college_name,
                     college_domain_verified, acquisition_source, password_hash,
-                    pan_masked, bank_account_masked, penny_drop_verified, kyc_status, created_at
-                ) VALUES (?, ?, ?, ?, ?, 1, 'PeerQuad Compliance', 1, 'INTERNAL', ?, 'XXXXXX999Z', 'XXXXXXXX0001', 1, 'VERIFIED', ?)
+                    pan_masked, bank_account_masked, penny_drop_verified, kyc_tier, kyc_status, created_at
+                ) VALUES (?, ?, ?, ?, ?, 1, 'PeerQuad Compliance', 1, 'INTERNAL', ?, 'XXXXXX999Z', 'XXXXXXXX0001', 1, 'TIER_3_FULL', 'VERIFIED', ?)
                 """,
                 (uid, email, role, name, dob, hash_password("PeerQuadAdmin#2026"), now_iso),
             )
 
-        # 2. Seed 5 Verified Student Borrowers (varying years, allowances, clean cycles, acquisition sources)
+        # 2. Seed 5 Verified Student Borrowers across Progressive KYC Tiers
         students_spec = [
             {
                 "email": "aarav.verma@iitb.ac.in",
@@ -65,8 +64,11 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                 "dob": "2005-03-14",
                 "college": "IIT Bombay",
                 "pan": "ABCDE1234F",
+                "upi": "aarav.verma@okicici",
                 "acct": "918273645501",
                 "ifsc": "SBIN0001109",
+                "kyc_tier": "TIER_3_FULL",
+                "aa_consent": True,
                 "year": 2,
                 "allowance": 800_000,   # ₹8,000/mo
                 "stipend": 0,
@@ -80,13 +82,16 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                 "dob": "2003-08-22",
                 "college": "BITS Pilani",
                 "pan": "BCDEF2345G",
+                "upi": "priya.nair@okhdfcbank",
                 "acct": "918273645502",
                 "ifsc": "HDFC0000240",
+                "kyc_tier": "TIER_3_FULL",
+                "aa_consent": True,
                 "year": 4,
                 "allowance": 1_000_000, # ₹10,000/mo
                 "stipend": 1_500_000,   # ₹15,000/mo internship stipend
                 "inflow_day": 1,
-                "clean_cycles": 4,      # Repeat verified student (₹10,000 cap, Grade A)
+                "clean_cycles": 4,      # Repeat verified student (₹50,000 cap, Grade A)
                 "acq": "CAMPUS_ORGANIC",
             },
             {
@@ -95,13 +100,16 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                 "dob": "2004-01-10",
                 "college": "NIT Surathkal",
                 "pan": "CDEFG3456H",
+                "upi": "kabir.sharma@oksbi",
                 "acct": "918273645503",
                 "ifsc": "ICIC0000401",
+                "kyc_tier": "TIER_3_FULL",
+                "aa_consent": True,
                 "year": 3,
                 "allowance": 700_000,
                 "stipend": 800_000,
                 "inflow_day": 7,
-                "clean_cycles": 2,      # Tier 2 (₹5,000 cap)
+                "clean_cycles": 2,      # Unlocked ₹25,000 cap
                 "acq": "PEER_REFERRAL",
             },
             {
@@ -110,13 +118,16 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                 "dob": "2005-11-28",
                 "college": "University of Delhi",
                 "pan": "DEFGH4567J",
-                "acct": "918273645504",
-                "ifsc": "AXIS0000112",
+                "upi": "sneha.patel@okaxis",
+                "acct": None,
+                "ifsc": None,
+                "kyc_tier": "TIER_1_LIGHT",
+                "aa_consent": False,
                 "year": 1,
                 "allowance": 600_000,
                 "stipend": 0,
                 "inflow_day": 5,
-                "clean_cycles": 0,      # Starter Cycle 1
+                "clean_cycles": 0,      # Tier 1 Light KYC + Starter Cycle 1 (₹2,000 cap)
                 "acq": "CAMPUS_ORGANIC",
             },
             {
@@ -125,13 +136,16 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                 "dob": "2003-05-17",
                 "college": "IIIT Hyderabad",
                 "pan": "EFGHJ5678K",
+                "upi": "dev.joshi@okicici",
                 "acct": "918273645505",
                 "ifsc": "KKBK0000902",
+                "kyc_tier": "TIER_3_FULL",
+                "aa_consent": True,
                 "year": 4,
                 "allowance": 900_000,
                 "stipend": 1_200_000,
                 "inflow_day": 3,
-                "clean_cycles": 3,      # Unlocked ₹10,000 cap
+                "clean_cycles": 3,      # Unlocked ₹50,000 cap
                 "acq": "ALUMNI_NEWSLETTER",
             },
         ]
@@ -146,14 +160,16 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                 dob=s["dob"],
                 college_name=s["college"],
                 pan_number=s["pan"],
+                upi_vpa=s["upi"],
                 bank_account_number=s["acct"],
                 bank_ifsc=s["ifsc"],
+                kyc_tier=s["kyc_tier"],
                 acquisition_source=s["acq"],
                 academic_year=s["year"],
                 monthly_allowance_paise=s["allowance"],
                 stipend_paise=s["stipend"],
                 inflow_day_of_month=s["inflow_day"],
-                aa_consent=True,
+                aa_consent=s["aa_consent"],
                 skip_otp_for_seed=True,
             )
             uid = res["id"]
@@ -163,7 +179,7 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                     college_domain_verified=True,
                     monthly_allowance_paise=s["allowance"],
                     stipend_paise=s["stipend"],
-                    aa_consent_verified=True,
+                    aa_consent_verified=s["aa_consent"],
                     on_time_repayments_count=s["clean_cycles"],
                     late_repayments_count=0,
                 )
@@ -209,8 +225,8 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                 "acct": "817263544402",
                 "ifsc": "ICIC0002010",
                 "acq": "ORGANIC_WEB",
-                "ext_exp": 5_000_000,  # ₹50,000 external P2P exposure
-                "ca_nw": 750_000_000,  # ₹75L CA-certified net worth
+                "ext_exp": 5_000_000,   # ₹50,000 external P2P exposure
+                "ca_nw": 750_000_000,   # ₹75L CA-certified net worth
                 "ca_exp": (now + timedelta(days=300)).date().isoformat(),
             },
             {
@@ -240,6 +256,7 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
                 pan_number=l["pan"],
                 bank_account_number=l["acct"],
                 bank_ifsc=l["ifsc"],
+                kyc_tier="TIER_2_BANK",
                 acquisition_source=l["acq"],
                 aa_consent=False,
                 skip_otp_for_seed=True,
@@ -253,19 +270,19 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
             )
             lender_ids.append(res["id"])
 
-        # 4. Seed Realistic Loan Lifecycle Examples
-        # Loan 1: Open in Marketplace (Starter ₹1,500 by Aarav for Semester Exam Fee, 30 days)
+        # 4. Seed Realistic Loan Lifecycle Examples (respecting ₹1,000 minimum loan & slice floor)
+        # Loan 1: Open in Marketplace (Starter ₹2,000 by Aarav for Semester Exam Fee, 30 days)
         l1 = create_loan_request(
             conn,
             borrower_id=student_ids[0],
             purpose_category="Semester Exam Fee",
             purpose_note="Even-semester exam registration & lab manual fee before Friday deadline.",
-            principal_paise=150_000,  # ₹1,500
+            principal_paise=200_000,  # ₹2,000
             tenure_days=30,
             preferred_repayment_day=5,
         )
-        # Partially fund ₹500 slice by Lender 1 so students see live slice progress
-        match_loan_slice(conn, lender_id=lender_ids[0], loan_request_id=l1["id"], slice_paise=50_000)
+        # Partially fund ₹1,000 slice by Lender 1 so students see live slice progress
+        match_loan_slice(conn, lender_id=lender_ids[0], loan_request_id=l1["id"], slice_paise=100_000)
 
         # Loan 2: Open in Marketplace (₹12,000 by Kabir for College Trips & Educational Tours, 60 days, 2 EMIs)
         create_loan_request(
@@ -333,7 +350,7 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
             idempotency_key="SEED-DISB-L3",
         )
 
-        # Loan 4: Fully Repaid Historical Loan (₹2,000 by Dev Joshi -> shows clean double-entry repayment!)
+        # Loan 6: Fully Repaid Historical Loan (₹2,000 by Dev Joshi -> shows clean double-entry repayment)
         l4 = create_loan_request(
             conn,
             borrower_id=student_ids[4],
@@ -360,7 +377,10 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
             actor_role="ADMIN",
             idempotency_key="SEED-DISB-L4",
         )
-        l4_inst = conn.execute("SELECT total_paise FROM repayment_installments WHERE loan_request_id = ?", (l4["id"],)).fetchone()
+        l4_inst = conn.execute(
+            "SELECT total_paise FROM repayment_installments WHERE loan_request_id = ?",
+            (l4["id"],),
+        ).fetchone()
         process_repayment(
             conn,
             loan_request_id=l4["id"],
@@ -370,13 +390,13 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
             idempotency_key="SEED-REP-L4",
         )
 
-        # 5. Sample Grievance Tickets (1 recent + 1 aged 23 days to demonstrate 21-day auto-escalation!)
+        # 5. Sample Grievance Tickets (1 recent + 1 aged 23 days to demonstrate 21-day auto-escalation)
         create_grievance(
             conn,
             user_id=student_ids[3],
             category="KYC_DELAY",
-            subject="Penny-drop bank confirmation took 4 minutes",
-            description="Reporting minor delay during peak evening UPI bank switch window.",
+            subject="UPI VPA handle check took 3 minutes",
+            description="Reporting minor delay during peak evening UPI switch window.",
         )
         old_date = (now - timedelta(days=23)).strftime("%Y-%m-%dT%H:%M:%SZ")
         create_grievance(
@@ -389,7 +409,7 @@ def seed_demo_data(db: PeerQuadDB, force: bool = False) -> dict:
         )
         sweep_grievance_sla(conn)
 
-        # 6. Pending Maker-Checker Request (for Admin Checker to review!)
+        # 6. Pending Maker-Checker Request (for Admin Checker to review)
         create_maker_request(
             conn,
             maker_id="USR-ADMIN-MKR",
