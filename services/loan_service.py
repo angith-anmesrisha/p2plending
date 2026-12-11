@@ -1,7 +1,8 @@
-"""Loan origination, marketplace matching, e-Sign, and pro-rata repayment servicing."""
+"""Loan origination, marketplace matching, e-Sign, cooling-off exit, autopay mandates, and pro-rata repayment servicing."""
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
@@ -16,6 +17,7 @@ from peerquad.config import (
     ntp_utc_iso,
     ntp_utc_now,
 )
+from peerquad.db.schema import ensure_schema_migrations
 from peerquad.services.audit_service import record_audit
 from peerquad.services.compliance_service import validate_explicit_lender_consent
 from peerquad.services.escrow_service import validate_escrow_segregation
@@ -68,6 +70,7 @@ def create_loan_request(
     ip_address: str = "127.0.0.1",
 ) -> dict:
     """Create a validated student micro-loan request with transparent upfront pricing."""
+    ensure_schema_migrations(conn)
     clean_purpose = purpose_category.strip()
     clean_note = purpose_note.strip()
     if clean_purpose not in LOAN_PURPOSE_CATEGORIES:
@@ -152,7 +155,7 @@ def match_loan_slice(
     slice_paise: int,
     ip_address: str = "127.0.0.1",
 ) -> dict:
-    """Match a lender's explicit slice (min ₹500) to a specific borrower loan request under RBI Limits Engine."""
+    """Match a lender's explicit slice (min ₹1,000) to a specific borrower loan request under RBI Limits Engine."""
     loan = validate_match_limits(
         conn,
         lender_id=lender_id,
@@ -282,6 +285,329 @@ def esign_loan(
         "status": new_status,
         "all_parties_esigned": all_signed,
         "all_parties_esigned_at": now_iso if all_signed else None,
+    }
+
+
+def cancel_loan_cooling_off(
+    conn: sqlite3.Connection,
+    *,
+    loan_request_id: str,
+    actor_id: str,
+    actor_role: str,
+    idempotency_key: str,
+    reason: str = "Borrower exercised 3-day RBI cooling-off look-up period exit",
+    ip_address: str = "127.0.0.1",
+) -> dict:
+    """
+    RBI Digital Lending 3-Day Cooling-Off / Look-Up Period Exit:
+    Allows borrower to exit a disbursed loan within 72 hours of disbursal by returning
+    exact principal with zero interest and zero prepayment penalty, reversing the uncollected
+    platform facilitation fee and refunding lenders pro-rata via BORROWERS_ESCROW.
+    """
+    ensure_schema_migrations(conn)
+    loan = conn.execute("SELECT * FROM loan_requests WHERE id = ?", (loan_request_id,)).fetchone()
+    if loan is None:
+        raise LimitViolationError("LOAN_NOT_FOUND", "Loan request not found.", 404)
+    if actor_role == "BORROWER" and loan["borrower_id"] != actor_id:
+        raise LimitViolationError("FORBIDDEN", "Cannot cancel another borrower's loan.", 403)
+    if loan["status"] != "DISBURSED":
+        raise LimitViolationError(
+            "COOLING_OFF_INVALID_STATE",
+            f"Cooling-off cancellation is only available for active DISBURSED loans (current: {loan['status']}).",
+            422,
+        )
+
+    installments = conn.execute(
+        "SELECT * FROM repayment_installments WHERE loan_request_id = ? ORDER BY installment_no ASC",
+        (loan_request_id,),
+    ).fetchall()
+    already_paid = sum(int(i["paid_paise"]) for i in installments)
+    if already_paid > 0:
+        raise LimitViolationError(
+            "COOLING_OFF_INSTALLMENT_ALREADY_PAID",
+            "Cannot invoke cooling-off cancellation after an installment payment has already been settled.",
+            422,
+        )
+
+    now = ntp_utc_now()
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    disbursed_raw = loan["disbursed_at"]
+    if not disbursed_raw:
+        raise LimitViolationError("MISSING_DISBURSAL_TIMESTAMP", "Loan disbursal timestamp is missing.", 422)
+
+    disbursed_dt = datetime.fromisoformat(disbursed_raw.replace("Z", "+00:00"))
+    expires_raw = loan["cooling_off_expires_at"] if "cooling_off_expires_at" in loan.keys() else None
+    expires_dt = (
+        datetime.fromisoformat(expires_raw.replace("Z", "+00:00"))
+        if expires_raw
+        else disbursed_dt + timedelta(days=3)
+    )
+    if now > expires_dt:
+        raise LimitViolationError(
+            "COOLING_OFF_PERIOD_EXPIRED",
+            f"The 3-day cooling-off window expired at {expires_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}. Use standard repayment instead.",
+            422,
+        )
+
+    validate_escrow_segregation("BORROWERS_ESCROW", "INBOUND_REPAYMENT")
+    validate_escrow_segregation("BORROWERS_ESCROW", "OUTBOUND_PAYOUT")
+
+    principal = int(loan["principal_paise"])
+    fee = int(loan["platform_fee_paise"])
+    t1_deadline = (now + timedelta(seconds=T_PLUS_1_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    in_esc_id = f"ESC-{uuid.uuid4().hex[:10].upper()}"
+    conn.execute(
+        """
+        INSERT INTO escrow_instructions (
+            id, loan_request_id, match_id, escrow_account_type, direction,
+            amount_paise, status, escrow_funded_at, settled_at, t1_deadline_at,
+            bank_utr_ref, trustee_ref, idempotency_key, created_at
+        ) VALUES (?, ?, NULL, 'BORROWERS_ESCROW', 'INBOUND_REPAYMENT', ?, 'SETTLED', ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            in_esc_id,
+            loan_request_id,
+            principal,
+            now_iso,
+            now_iso,
+            t1_deadline,
+            f"UTRCOOLIN{uuid.uuid4().hex[:7].upper()}",
+            f"TRST-{uuid.uuid4().hex[:8].upper()}",
+            f"{idempotency_key}:COOLIN",
+            now_iso,
+        ),
+    )
+
+    out_esc_id = f"ESC-{uuid.uuid4().hex[:10].upper()}"
+    conn.execute(
+        """
+        INSERT INTO escrow_instructions (
+            id, loan_request_id, match_id, escrow_account_type, direction,
+            amount_paise, status, escrow_funded_at, settled_at, t1_deadline_at,
+            bank_utr_ref, trustee_ref, idempotency_key, created_at
+        ) VALUES (?, ?, NULL, 'BORROWERS_ESCROW', 'OUTBOUND_PAYOUT', ?, 'SETTLED', ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            out_esc_id,
+            loan_request_id,
+            principal,
+            now_iso,
+            now_iso,
+            t1_deadline,
+            f"UTRCOOLOUT{uuid.uuid4().hex[:6].upper()}",
+            f"TRST-{uuid.uuid4().hex[:8].upper()}",
+            f"{idempotency_key}:COOLOUT",
+            now_iso,
+        ),
+    )
+
+    postings: list[LedgerPosting] = [
+        LedgerPosting(
+            account_code="BANK_BORROWERS_ESCROW",
+            entry_type="DEBIT",
+            amount_paise=principal,
+            narration=f"Cooling-off principal return received into BORROWERS_ESCROW ({loan_request_id})",
+        ),
+        LedgerPosting(
+            account_code=f"BORROWER_REPAYMENT_CLEARING:{loan['borrower_id']}",
+            entry_type="CREDIT",
+            amount_paise=principal,
+            narration=f"Cooling-off principal clearing credit ({loan_request_id})",
+        ),
+    ]
+
+    matches = conn.execute(
+        "SELECT * FROM loan_matches WHERE loan_request_id = ? AND status = 'DISBURSED' ORDER BY id",
+        (loan_request_id,),
+    ).fetchall()
+    for m in matches:
+        slice_amt = int(m["slice_paise"])
+        postings.extend(
+            [
+                LedgerPosting(
+                    account_code=f"LENDER_BANK_PAYOUT:{m['lender_id']}",
+                    entry_type="DEBIT",
+                    amount_paise=slice_amt,
+                    narration=f"Cooling-off 100% principal refund to lender ({m['id']})",
+                ),
+                LedgerPosting(
+                    account_code=f"LENDER_LOAN_ASSET:{m['lender_id']}",
+                    entry_type="CREDIT",
+                    amount_paise=slice_amt,
+                    narration=f"Close lender loan asset on cooling-off exit ({m['id']})",
+                ),
+            ]
+        )
+
+    postings.extend(
+        [
+            LedgerPosting(
+                account_code=f"BORROWER_REPAYMENT_CLEARING:{loan['borrower_id']}",
+                entry_type="DEBIT",
+                amount_paise=principal,
+                narration=f"Clear cooling-off principal refund for {loan_request_id}",
+            ),
+            LedgerPosting(
+                account_code="BANK_BORROWERS_ESCROW",
+                entry_type="CREDIT",
+                amount_paise=principal,
+                narration=f"Outbound cooling-off principal refund from BORROWERS_ESCROW ({loan_request_id})",
+            ),
+        ]
+    )
+
+    if fee > 0:
+        postings.extend(
+            [
+                LedgerPosting(
+                    account_code="PLATFORM_FEE_REVENUE",
+                    entry_type="DEBIT",
+                    amount_paise=fee,
+                    narration=f"Waive/reverse upfront platform fee on 3-day cooling-off cancellation ({loan_request_id})",
+                ),
+                LedgerPosting(
+                    account_code=f"FEE_RECEIVABLE:{loan_request_id}",
+                    entry_type="CREDIT",
+                    amount_paise=fee,
+                    narration=f"Reverse fee receivable on cooling-off cancellation ({loan_request_id})",
+                ),
+            ]
+        )
+
+    tx_id = post_double_entry(
+        conn,
+        idempotency_key=idempotency_key,
+        loan_request_id=loan_request_id,
+        postings=postings,
+    )
+
+    conn.execute(
+        "UPDATE repayment_installments SET status = 'PAID', paid_at = ? WHERE loan_request_id = ?",
+        (now_iso, loan_request_id),
+    )
+    conn.execute("UPDATE loan_matches SET status = 'REFUNDED' WHERE loan_request_id = ?", (loan_request_id,))
+    conn.execute(
+        """
+        UPDATE loan_requests
+        SET status = 'CANCELLED', cancelled_at = ?, autopay_mandate_status = 'REVOKED'
+        WHERE id = ?
+        """,
+        (now_iso, loan_request_id),
+    )
+
+    record_audit(
+        conn,
+        actor_id=actor_id,
+        actor_role=actor_role,
+        action="LOAN_COOLING_OFF_CANCELLED",
+        entity_type="LOAN_REQUEST",
+        entity_id=loan_request_id,
+        from_state="DISBURSED",
+        to_state="CANCELLED",
+        metadata={
+            "principal_returned_paise": principal,
+            "interest_charged_paise": 0,
+            "fee_reversed_paise": fee,
+            "ledger_tx_id": tx_id,
+            "reason": reason,
+        },
+        ip_address=ip_address,
+    )
+    return {
+        "loan_request_id": loan_request_id,
+        "status": "CANCELLED",
+        "principal_returned_paise": principal,
+        "interest_charged_paise": 0,
+        "fee_reversed_paise": fee,
+        "ledger_tx_id": tx_id,
+        "cancelled_at": now_iso,
+    }
+
+
+def configure_loan_autopay(
+    conn: sqlite3.Connection,
+    *,
+    loan_request_id: str,
+    actor_id: str,
+    actor_role: str,
+    action: str,
+    ip_address: str = "127.0.0.1",
+) -> dict:
+    """Activate or revoke an eNACH / UPI Autopay debit mandate for scheduled installment collection."""
+    ensure_schema_migrations(conn)
+    clean_action = action.strip().upper()
+    if clean_action not in ("ACTIVATE", "REVOKE"):
+        raise LimitViolationError("INVALID_AUTOPAY_ACTION", "action must be 'ACTIVATE' or 'REVOKE'.", 400)
+
+    loan = conn.execute("SELECT * FROM loan_requests WHERE id = ?", (loan_request_id,)).fetchone()
+    if loan is None:
+        raise LimitViolationError("LOAN_NOT_FOUND", "Loan request not found.", 404)
+    if actor_role == "BORROWER" and loan["borrower_id"] != actor_id:
+        raise LimitViolationError("FORBIDDEN", "Cannot modify autopay mandate for another borrower's loan.", 403)
+    if loan["status"] not in ("ESIGNED", "ESCROW_FUNDED", "DISBURSED", "OVERDUE"):
+        raise LimitViolationError(
+            "AUTOPAY_INVALID_LOAN_STATE",
+            f"Autopay mandate cannot be modified when loan is {loan['status']}.",
+            422,
+        )
+
+    now_iso = ntp_utc_iso()
+    if clean_action == "ACTIVATE":
+        existing_umrn = loan["autopay_umrn"] if "autopay_umrn" in loan.keys() else None
+        umrn = existing_umrn or f"UMRN00002612PQ{uuid.uuid4().hex[:8].upper()}"
+        new_mandate_status = "ACTIVE"
+        conn.execute(
+            "UPDATE loan_requests SET autopay_mandate_status = 'ACTIVE', autopay_umrn = ? WHERE id = ?",
+            (umrn, loan_request_id),
+        )
+        ip_hash = hashlib.sha256(ip_address.encode("utf-8")).hexdigest()[:24]
+        conn.execute(
+            """
+            INSERT INTO consent_records (
+                id, user_id, purpose_code, notice_version, consent_text_summary,
+                language, consent_timestamp, ip_hash, withdrawn_at
+            ) VALUES (?, ?, 'UPI_ENACH_AUTOPAY_MANDATE', 'DPDP-v2.0', ?, 'en-IN', ?, ?, NULL)
+            """,
+            (
+                f"CNS-{uuid.uuid4().hex[:10].upper()}",
+                loan["borrower_id"],
+                f"Authorized eNACH/UPI Autopay auto-debit mandate ({umrn}) for loan {loan_request_id} installments.",
+                now_iso,
+                ip_hash,
+            ),
+        )
+    else:
+        umrn = loan["autopay_umrn"] if "autopay_umrn" in loan.keys() else None
+        new_mandate_status = "REVOKED"
+        conn.execute(
+            "UPDATE loan_requests SET autopay_mandate_status = 'REVOKED' WHERE id = ?",
+            (loan_request_id,),
+        )
+        conn.execute(
+            """
+            UPDATE consent_records
+            SET withdrawn_at = ?
+            WHERE user_id = ? AND purpose_code = 'UPI_ENACH_AUTOPAY_MANDATE' AND withdrawn_at IS NULL
+            """,
+            (now_iso, loan["borrower_id"]),
+        )
+
+    record_audit(
+        conn,
+        actor_id=actor_id,
+        actor_role=actor_role,
+        action=f"AUTOPAY_MANDATE_{new_mandate_status}",
+        entity_type="LOAN_REQUEST",
+        entity_id=loan_request_id,
+        to_state=new_mandate_status,
+        metadata={"autopay_umrn": umrn},
+        ip_address=ip_address,
+    )
+    return {
+        "loan_request_id": loan_request_id,
+        "autopay_mandate_status": new_mandate_status,
+        "autopay_umrn": umrn,
     }
 
 
@@ -609,6 +935,7 @@ def evaluate_repayment_reminders(conn: sqlite3.Connection, *, as_of_date: str | 
         FROM repayment_installments ri
         JOIN loan_requests lr ON lr.id = ri.loan_request_id
         WHERE ri.status IN ('SCHEDULED', 'PARTIAL', 'OVERDUE')
+          AND lr.status IN ('DISBURSED', 'OVERDUE')
         """
     ).fetchall()
 
@@ -635,11 +962,79 @@ def evaluate_repayment_reminders(conn: sqlite3.Connection, *, as_of_date: str | 
     return {"evaluated_on": ref_day.isoformat(), "reminder_counts": counts}
 
 
+def run_autopay_collection_sweep(
+    conn: sqlite3.Connection,
+    *,
+    as_of_date: str | None = None,
+    actor_id: str = "SYSTEM_AUTOPAY",
+    ip_address: str = "127.0.0.1",
+) -> dict:
+    """
+    Execute scheduled eNACH / UPI Autopay auto-debits for installments due on or before as_of_date
+    on loans with an ACTIVE autopay mandate, then evaluate reminder/DPD aging for remaining loans.
+    """
+    ensure_schema_migrations(conn)
+    ref_day = date.fromisoformat(as_of_date) if as_of_date else ntp_utc_now().date()
+    ref_iso = ref_day.isoformat()
+
+    due_rows = conn.execute(
+        """
+        SELECT ri.*, lr.autopay_mandate_status, lr.autopay_umrn
+        FROM repayment_installments ri
+        JOIN loan_requests lr ON lr.id = ri.loan_request_id
+        WHERE ri.status IN ('SCHEDULED', 'PARTIAL', 'OVERDUE')
+          AND ri.due_date <= ?
+          AND lr.status IN ('DISBURSED', 'OVERDUE')
+          AND lr.autopay_mandate_status = 'ACTIVE'
+        ORDER BY ri.due_date ASC, ri.installment_no ASC
+        """,
+        (ref_iso,),
+    ).fetchall()
+
+    debited = []
+    total_collected_paise = 0
+
+    for row in due_rows:
+        rem_paise = int(row["total_paise"]) - int(row["paid_paise"])
+        if rem_paise <= 0:
+            continue
+        idem = f"AUTOPAY:{row['loan_request_id']}:{row['id']}"
+        rep_res = process_repayment(
+            conn,
+            loan_request_id=row["loan_request_id"],
+            actor_id=actor_id,
+            actor_role="SYSTEM",
+            amount_paise=rem_paise,
+            idempotency_key=idem,
+            ip_address=ip_address,
+        )
+        total_collected_paise += rem_paise
+        debited.append(
+            {
+                "loan_request_id": row["loan_request_id"],
+                "installment_no": int(row["installment_no"]),
+                "amount_paise": rem_paise,
+                "autopay_umrn": row["autopay_umrn"],
+                "new_loan_status": rep_res["status"],
+            }
+        )
+
+    reminders = evaluate_repayment_reminders(conn, as_of_date=ref_iso)
+    return {
+        "evaluated_on": ref_iso,
+        "auto_debited_count": len(debited),
+        "auto_debited_total_paise": total_collected_paise,
+        "debited_installments": debited,
+        "reminders": reminders,
+    }
+
+
 def get_loan_detail_for_user(conn: sqlite3.Connection, *, loan_request_id: str, viewer_id: str, viewer_role: str) -> dict:
     """
     Fetch loan details enforcing BOLA (server-side ownership) and Asymmetric Privacy:
     Borrowers NEVER see lender personal identity or contact details.
     """
+    ensure_schema_migrations(conn)
     loan = conn.execute("SELECT * FROM loan_requests WHERE id = ?", (loan_request_id,)).fetchone()
     if loan is None:
         raise LimitViolationError("LOAN_NOT_FOUND", "Loan request not found.", 404)
@@ -700,7 +1095,7 @@ def build_recommended_shortlist(
     locking funds or creating matches until the lender explicitly reviews and confirms each borrower.
     """
     if not isinstance(total_budget_paise, int) or total_budget_paise < MIN_LENDER_SLICE_PAISE:
-        raise LimitViolationError("INVALID_BUDGET", "Shortlist budget must be at least ₹500.", 422)
+        raise LimitViolationError("INVALID_BUDGET", "Shortlist budget must be at least ₹1,000.", 422)
 
     grade_order = {"A": 1, "B": 2, "C": 3, "D": 4}
     max_rank = grade_order.get(min_grade.upper(), 3)

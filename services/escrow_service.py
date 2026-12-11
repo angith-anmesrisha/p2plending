@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from peerquad.config import T_PLUS_1_SECONDS, ntp_utc_iso, ntp_utc_now
+from peerquad.db.schema import ensure_schema_migrations
 from peerquad.services.audit_service import record_audit
 from peerquad.services.ledger_service import LedgerPosting, post_double_entry
 
@@ -192,6 +193,7 @@ def disburse_from_lenders_escrow(
     idempotency_key: str,
 ) -> dict:
     """Settle LENDERS_ESCROW -> Borrower bank account + fixed upfront platform fee, creating repayment schedule."""
+    ensure_schema_migrations(conn)
     loan = conn.execute("SELECT * FROM loan_requests WHERE id = ?", (loan_request_id,)).fetchone()
     if loan is None:
         raise EscrowComplianceError("LOAN_NOT_FOUND", "Loan request not found.", 404)
@@ -201,6 +203,7 @@ def disburse_from_lenders_escrow(
 
     now = ntp_utc_now()
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    cooling_off_iso = (now + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
     due_dt = now + timedelta(days=int(loan["tenure_days"]))
     due_iso = due_dt.date().isoformat()
 
@@ -312,8 +315,12 @@ def disburse_from_lenders_escrow(
 
     conn.execute("UPDATE loan_matches SET status = 'DISBURSED' WHERE loan_request_id = ?", (loan_request_id,))
     conn.execute(
-        "UPDATE loan_requests SET status = 'DISBURSED', disbursed_at = ?, due_date = ? WHERE id = ?",
-        (now_iso, due_iso, loan_request_id),
+        """
+        UPDATE loan_requests
+        SET status = 'DISBURSED', disbursed_at = ?, cooling_off_expires_at = ?, due_date = ?
+        WHERE id = ?
+        """,
+        (now_iso, cooling_off_iso, due_iso, loan_request_id),
     )
 
     # Create repayment installment(s) with UPI Intent Link
@@ -380,6 +387,7 @@ def disburse_from_lenders_escrow(
         metadata={
             "net_disbursed_paise": net_to_borrower,
             "fixed_fee_paise": fee,
+            "cooling_off_expires_at": cooling_off_iso,
             "due_date": due_iso,
             "installment_count": inst_count,
             "disbursal_instruction_id": inst_id,
@@ -389,6 +397,7 @@ def disburse_from_lenders_escrow(
         "loan_request_id": loan_request_id,
         "status": "DISBURSED",
         "disbursed_at": now_iso,
+        "cooling_off_expires_at": cooling_off_iso,
         "due_date": due_iso,
         "installment_count": inst_count,
         "installments": created_installments,

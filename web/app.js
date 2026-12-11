@@ -8,6 +8,7 @@ const state = {
   consents: [],
   loans: [],
   notifications: [],
+  shortlistPreview: [],
   recon: null,
   makerChecker: [],
   grievances: [],
@@ -19,6 +20,16 @@ const state = {
 
 const GRADE_APR_BPS = { A: 1400, B: 1800, C: 2100, D: 2400 };
 const LIFECYCLE_STEPS = ["REQUESTED", "MATCHED", "LENDER_APPROVED", "ESIGNED", "ESCROW_FUNDED", "DISBURSED", "REPAID"];
+
+const KYC_TIER_INFO = {
+  TIER_1_LIGHT: { label: "Tier 1 Light", short: "Tier 1 · UPI Only", maxPaise: 300000, badgeClass: "badge-amber" },
+  TIER_2_BANK: { label: "Tier 2 Bank", short: "Tier 2 · Bank Verified", maxPaise: 1000000, badgeClass: "badge-blue" },
+  TIER_3_FULL: { label: "Tier 3 Full", short: "Tier 3 · Full AA", maxPaise: 5000000, badgeClass: "badge-green" },
+};
+
+function getKycTierMeta(tier) {
+  return KYC_TIER_INFO[tier] || KYC_TIER_INFO.TIER_2_BANK;
+}
 
 function formatINR(paise) {
   const num = Number(paise || 0);
@@ -57,7 +68,7 @@ async function apiFetch(url, options = {}) {
     data = { raw: text };
   }
   if (!res.ok) {
-    throw new Error(data?.error?.message || `HTTP ${res.status} error`);
+    throw new Error(data?.error?.message || data?.error || `HTTP ${res.status} error`);
   }
   return data;
 }
@@ -142,6 +153,7 @@ async function loginAsPersona(userId) {
     body: JSON.stringify({ user_id: userId }),
   });
   state.currentUser = res.user;
+  state.shortlistPreview = [];
   await refreshAuthenticatedData();
 }
 
@@ -188,11 +200,12 @@ async function refreshAuthenticatedData() {
 function updateSidebarUserCard() {
   const u = state.currentUser;
   if (!u) return;
+  const kycMeta = getKycTierMeta(u.kyc_tier);
   document.getElementById("sb-user-name").textContent = u.full_name;
   const extra =
     u.role === "BORROWER" && state.trustScoreDetail
-      ? `Student · Grade ${state.trustScoreDetail.grade} · Cap ${formatINR(state.trustScoreDetail.unlocked_limit_paise)}`
-      : `${u.role} · ${u.college_name || "PeerQuad"}`;
+      ? `${kycMeta.label} · Grade ${state.trustScoreDetail.grade} · Cap ${formatINR(Math.min(state.trustScoreDetail.unlocked_limit_paise, kycMeta.maxPaise))}`
+      : `${u.role} · ${kycMeta.label}`;
   document.getElementById("sb-user-meta").textContent = extra;
 }
 
@@ -264,9 +277,9 @@ function renderOverviewTab() {
 }
 
 function updateKfsPreview() {
-  const amtInr = Math.max(500, Math.min(50000, Number(document.getElementById("loan-amount-inr").value || 1500)));
+  const amtInr = Math.max(1000, Math.min(50000, Number(document.getElementById("loan-amount-inr").value || 1500)));
   const days = Math.max(15, Math.min(180, Number(document.getElementById("loan-tenure-days").value || 30)));
-  document.getElementById("loan-amount-slider").value = Math.min(50000, Math.max(500, amtInr));
+  document.getElementById("loan-amount-slider").value = Math.min(50000, Math.max(1000, amtInr));
   document.getElementById("loan-tenure-slider").value = Math.min(180, Math.max(15, days));
 
   const emiSelect = document.getElementById("loan-emi-count");
@@ -320,11 +333,11 @@ function applyLoanPreset(inr, days, purpose, note, emiCount = 1) {
 function applyGroupSplit() {
   const bill = Number(document.getElementById("split-total-bill").value || 0);
   const friends = Math.max(2, Number(document.getElementById("split-friends-cnt").value || 2));
-  if (bill < 500) {
-    showToast("Enter a group bill of at least ₹500 to split.", "error");
+  if (bill < 1000) {
+    showToast("Enter a group bill of at least ₹1,000 to split.", "error");
     return;
   }
-  const share = Math.max(500, Math.min(50000, Math.round(bill / friends / 100) * 100));
+  const share = Math.max(1000, Math.min(50000, Math.round(bill / friends / 100) * 100));
   document.getElementById("loan-amount-inr").value = share;
   document.getElementById("loan-note").value = `My 1/${friends} share of ₹${bill.toLocaleString("en-IN")} group plan`;
   updateKfsPreview();
@@ -353,7 +366,7 @@ function renderBorrowerTab() {
   const user = state.currentUser;
   const banner = document.getElementById("borrower-role-banner");
   if (!user || user.role !== "BORROWER") {
-    banner.innerHTML = `<div class="alert alert-warn">Viewing as <strong>${user?.full_name || "Guest"} (${user?.role || "—"})</strong>. Switch to a Student Borrower in the top bar (or register via "+ Student / Lender KYC") to request or repay loans.</div>`;
+    banner.innerHTML = `<div class="alert alert-warn">Viewing as <strong>${user?.full_name || "Guest"} (${user?.role || "—"})</strong>. Switch to a Student Borrower in the top bar (or register via "+ Verify New Account") to request or repay loans.</div>`;
   } else {
     banner.innerHTML = "";
   }
@@ -361,15 +374,32 @@ function renderBorrowerTab() {
   const ts = state.trustScoreDetail;
   const prof = state.studentProfile;
   if (ts && prof) {
+    const kycMeta = getKycTierMeta(user.kyc_tier);
+    const effectiveCap = Math.min(ts.unlocked_limit_paise, kycMeta.maxPaise);
+    const canUpgradeKyc = user.kyc_tier !== "TIER_3_FULL";
+
     document.getElementById("ts-grade-badge").textContent = `Grade ${ts.grade} · ${(ts.apr_bps / 100).toFixed(2)}% APR`;
     document.getElementById("ts-subtitle").textContent = `${user.college_name} · Year ${prof.academic_year} · ${prof.on_time_repayments_count} clean cycle(s)`;
     const lim = ts.unlocked_limit_paise;
     document.getElementById("trust-score-body").innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
         <div><span class="metric-val">${ts.score}</span><span style="color:var(--text-soft);font-size:13px;"> / 100</span></div>
-        <div class="mono" style="font-size:15px;font-weight:800;color:var(--emerald);">Unlocked Cap: ${formatINR(lim)}</div>
+        <div class="mono" style="font-size:15px;font-weight:800;color:var(--emerald);">Effective Cap: ${formatINR(effectiveCap)}</div>
       </div>
       <div class="progress-track" style="margin-bottom:12px;"><div class="progress-fill" style="width:${ts.score}%"></div></div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:var(--surface-alt);padding:10px 12px;border-radius:10px;margin-bottom:12px;">
+        <div>
+          <span class="badge ${kycMeta.badgeClass}">${kycMeta.label}</span>
+          <span style="font-size:12px;color:var(--text-muted);margin-left:6px;">KYC Ceiling: <strong>${formatINR(kycMeta.maxPaise)}</strong></span>
+        </div>
+        ${
+          canUpgradeKyc
+            ? `<button type="button" class="btn btn-primary btn-sm" onclick="openKycUpgradeModal()">Upgrade KYC Tier</button>`
+            : `<span class="badge badge-green">Max KYC Unlocked</span>`
+        }
+      </div>
+
       <div class="grid grid-3" style="gap:8px;margin-bottom:10px;">
         <div style="background:var(--surface-alt);padding:9px;border-radius:9px;">
           <div style="font-size:11px;color:var(--text-soft);">Academic</div>
@@ -404,7 +434,7 @@ function renderBorrowerTab() {
   const myLoans = user?.role === "BORROWER" ? state.loans : [];
   const container = document.getElementById("borrower-loans-list");
   if (!myLoans.length) {
-    container.innerHTML = `<p style="color:var(--text-soft);font-size:13.5px;">No loans yet. Choose a preset or custom reason above to request ₹500–₹50,000.</p>`;
+    container.innerHTML = `<p style="color:var(--text-soft);font-size:13.5px;">No loans yet. Choose a preset or custom reason above to request ₹1,000–₹50,000.</p>`;
   } else {
     container.innerHTML = myLoans
       .map((l) => {
@@ -419,12 +449,67 @@ function renderBorrowerTab() {
             ? `<span class="badge badge-amber">Reminder: ${l.reminder_stage}</span>`
             : "";
 
+        // RBI Cooling-Off eligibility (24h post-disbursal with 0 installments paid)
+        const coolingDeadline = l.cooling_off_until || l.cooling_off_expires_at || null;
+        const within24hDisbursal =
+          l.disbursed_at && Date.now() - new Date(l.disbursed_at).getTime() <= 24 * 60 * 60 * 1000;
+        const inCoolingOff =
+          l.status === "DISBURSED" &&
+          Number(l.paid_paise || 0) === 0 &&
+          (typeof l.in_cooling_off === "boolean"
+            ? l.in_cooling_off
+            : coolingDeadline
+              ? Date.now() <= new Date(coolingDeadline).getTime()
+              : Boolean(within24hDisbursal));
+
+        // UPI Autopay / eNACH Mandate controls for active/approved loans
+        const showMandateControls = ["LENDER_APPROVED", "ESIGNED", "ESCROW_FUNDED", "DISBURSED", "OVERDUE"].includes(
+          l.status
+        );
+        const autopayEnabled = Boolean(l.autopay_enabled);
+        const autopayRail = l.autopay_rail || "UPI_AUTOPAY";
+
+        const mandateControlsHtml = showMandateControls
+          ? `
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:12.5px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;">
+                  <input
+                    type="checkbox"
+                    ${autopayEnabled ? "checked" : ""}
+                    onchange="toggleLoanAutopay('${l.id}', this.checked, document.getElementById('autopay-rail-${l.id}').value)"
+                    style="width:auto;"
+                  />
+                  <span>Autopay Mandate</span>
+                </label>
+                <select
+                  id="autopay-rail-${l.id}"
+                  onchange="toggleLoanAutopay('${l.id}', ${autopayEnabled}, this.value)"
+                  style="width:auto;padding:4px 8px;font-size:12px;"
+                >
+                  <option value="UPI_AUTOPAY" ${autopayRail === "UPI_AUTOPAY" ? "selected" : ""}>UPI Autopay</option>
+                  <option value="ENACH" ${autopayRail === "ENACH" ? "selected" : ""}>eNACH</option>
+                </select>
+                <span class="badge ${autopayEnabled ? "badge-green" : "badge-slate"}">${
+                  autopayEnabled ? `ACTIVE (${autopayRail})` : "PAUSED"
+                }</span>
+              </div>
+              ${
+                inCoolingOff
+                  ? `<button type="button" class="btn btn-danger btn-sm" onclick="cancelCoolingOff('${l.id}')">Cooling-Off Cancel (0% Penalty)</button>`
+                  : ""
+              }
+            </div>
+          `
+          : "";
+
         return `
           <div style="border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:12px;">
             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:center;">
               <div>
                 <span class="mono" style="font-weight:700;">${l.id}</span> · <strong>${l.purpose_category}</strong>
                 <span class="badge badge-blue">${l.status}</span> ${reminderBadge}
+                ${inCoolingOff ? `<span class="badge badge-amber">Cooling-Off Active</span>` : ""}
                 <div style="font-size:12.5px;color:var(--text-soft);margin-top:2px;">${l.purpose_note}</div>
               </div>
               <div style="text-align:right;">
@@ -441,6 +526,7 @@ function renderBorrowerTab() {
               ${canRepay && nextEmi < remainingDue ? `<button class="btn btn-emerald btn-sm" onclick="repayLoan('${l.id}', ${nextEmi})">Pay Next EMI (${formatINR(nextEmi)})</button>` : ""}
               ${canRepay ? `<button class="btn btn-emerald btn-sm" onclick="repayLoan('${l.id}', ${remainingDue})">Pay Full (${formatINR(remainingDue)})</button>` : ""}
             </div>
+            ${mandateControlsHtml}
           </div>
         `;
       })
@@ -462,12 +548,98 @@ function renderBorrowerTab() {
     : `<p style="color:var(--text-soft);font-size:13px;">No active DPDP consent receipts.</p>`;
 }
 
+function renderShortlistPreviewCart() {
+  const container = document.getElementById("shortlist-preview-container");
+  if (!container) return;
+
+  if (!state.shortlistPreview || !state.shortlistPreview.length) {
+    container.classList.add("hidden");
+    container.innerHTML = "";
+    return;
+  }
+
+  container.classList.remove("hidden");
+  const totalSelectedPaise = state.shortlistPreview
+    .filter((item) => item.selected)
+    .reduce((sum, item) => sum + Number(item.slice_paise || 0), 0);
+
+  container.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+      <strong style="font-size:13px;">Candidate Shortlist (${state.shortlistPreview.length} loan(s))</strong>
+      <button type="button" class="btn btn-outline btn-sm" onclick="clearShortlistPreview()">Clear</button>
+    </div>
+    <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
+      Review and check the exact loans you want to fund. No funds are committed until you confirm.
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+      ${state.shortlistPreview
+        .map(
+          (item, idx) => `
+          <label style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;background:var(--surface-alt);padding:10px 12px;border-radius:10px;cursor:pointer;">
+            <div style="display:flex;gap:9px;align-items:flex-start;">
+              <input type="checkbox" ${item.selected ? "checked" : ""} onchange="toggleShortlistItem(${idx}, this.checked)" style="width:auto;margin-top:3px;" />
+              <div>
+                <div style="font-size:13px;font-weight:700;">
+                  ${item.borrower_name || item.loan_request_id} · <span class="badge badge-blue">Grade ${item.risk_grade || "B"}</span>
+                </div>
+                <div style="font-size:12px;color:var(--text-muted);">${item.purpose_category || "Student Loan"} · ${item.tenure_days || 30}d</div>
+              </div>
+            </div>
+            <div class="mono" style="font-weight:800;font-size:13.5px;white-space:nowrap;">${formatINR(item.slice_paise)}</div>
+          </label>`
+        )
+        .join("")}
+    </div>
+    <button type="button" class="btn btn-primary" style="width:100%;" onclick="confirmShortlistSelection()" ${totalSelectedPaise <= 0 ? "disabled" : ""}>
+      Confirm Selected Slices (${formatINR(totalSelectedPaise)})
+    </button>
+  `;
+}
+
+function toggleShortlistItem(idx, checked) {
+  if (state.shortlistPreview[idx]) {
+    state.shortlistPreview[idx].selected = checked;
+    renderShortlistPreviewCart();
+  }
+}
+
+function clearShortlistPreview() {
+  state.shortlistPreview = [];
+  renderShortlistPreviewCart();
+}
+
+async function confirmShortlistSelection() {
+  const selected = (state.shortlistPreview || []).filter((item) => item.selected && Number(item.slice_paise) >= 100000);
+  if (!selected.length) {
+    showToast("Select at least one loan slice (minimum ₹1,000) to confirm.", "error");
+    return;
+  }
+  try {
+    const selections = selected.map((item) => ({
+      loan_request_id: String(item.loan_request_id),
+      slice_paise: Number(item.slice_paise),
+    }));
+    const res = await apiFetch("/api/lender/shortlist-confirm", {
+      method: "POST",
+      headers: { "Idempotency-Key": `SL-CONF-${Date.now()}` },
+      body: JSON.stringify({ selections }),
+    });
+    state.shortlistPreview = [];
+    const deployed = res.total_deployed_paise || selections.reduce((s, x) => s + x.slice_paise, 0);
+    const count = res.allocated_count || selections.length;
+    showToast(`Confirmed & matched ${formatINR(deployed)} across ${count} selected loan(s)!`, "success");
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
 function renderLenderTab() {
   const user = state.currentUser;
   const isLender = user && user.role === "LENDER";
   const banner = document.getElementById("lender-role-banner");
   banner.innerHTML = !isLender
-    ? `<div class="alert alert-warn">Switch to a <strong>Peer Lender</strong> persona in the top bar to fund slices, auto-diversify, or fund LENDERS_ESCROW.</div>`
+    ? `<div class="alert alert-warn">Switch to a <strong>Peer Lender</strong> persona in the top bar to fund slices, preview shortlists, or fund LENDERS_ESCROW.</div>`
     : "";
 
   const badge = document.getElementById("lender-risk-status-badge");
@@ -483,6 +655,7 @@ function renderLenderTab() {
   const myActiveSlices = (state.loans || []).filter((l) => l.my_slice_paise);
   const deployed = myActiveSlices.reduce((acc, l) => acc + Number(l.my_slice_paise || 0), 0);
   const repaidCnt = myActiveSlices.filter((l) => l.status === "REPAID").length;
+  const kycMeta = isLender ? getKycTierMeta(user.kyc_tier) : null;
   document.getElementById("lender-portfolio-kpis").innerHTML = `
     <div class="grid grid-3" style="gap:10px;">
       <div style="background:var(--surface-alt);padding:10px;border-radius:10px;">
@@ -498,7 +671,17 @@ function renderLenderTab() {
         <div class="mono" style="font-size:17px;font-weight:800;color:var(--emerald);">${repaidCnt}</div>
       </div>
     </div>
+    ${
+      isLender && kycMeta
+        ? `<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:12px;">
+            <span>KYC Status: <span class="badge ${kycMeta.badgeClass}">${kycMeta.label}</span></span>
+            ${user.kyc_tier !== "TIER_3_FULL" ? `<button type="button" class="btn btn-outline btn-sm" onclick="openKycUpgradeModal()">Upgrade to Tier 3</button>` : ""}
+          </div>`
+        : ""
+    }
   `;
+
+  renderShortlistPreviewCart();
 
   const gFilter = document.getElementById("grade-filter").value;
   const pFilter = document.getElementById("purpose-filter").value;
@@ -550,7 +733,7 @@ function renderLenderTab() {
             ${
               isLender && isOpen
                 ? `
-                ${rem >= 50000 ? `<button class="btn btn-primary btn-sm" onclick="fundSlice('${l.id}', 50000)">₹500 Slice</button>` : ""}
+                ${rem >= 100000 ? `<button class="btn btn-primary btn-sm" onclick="fundSlice('${l.id}', 100000)">₹1,000 Slice</button>` : ""}
                 ${rem >= 200000 ? `<button class="btn btn-outline btn-sm" onclick="fundSlice('${l.id}', 200000)">₹2,000</button>` : ""}
                 ${rem >= 500000 ? `<button class="btn btn-outline btn-sm" onclick="fundSlice('${l.id}', 500000)">₹5,000</button>` : ""}
                 <button class="btn btn-emerald btn-sm" onclick="fundSlice('${l.id}', ${rem})">Fund Remaining (${formatINR(rem)})</button>
@@ -882,17 +1065,32 @@ document.getElementById("auto-diversify-form").addEventListener("submit", async 
     const budgetPaise = Math.round(Number(document.getElementById("div-budget").value) * 100);
     const maxSlicePaise = Math.round(Number(document.getElementById("div-max-slice").value) * 100);
     const minGrade = document.getElementById("div-min-grade").value;
-    const res = await apiFetch("/api/lender/auto-diversify", {
+    const res = await apiFetch("/api/lender/shortlist-preview", {
       method: "POST",
-      headers: { "Idempotency-Key": `DIV-${Date.now()}` },
       body: JSON.stringify({
         total_budget_paise: budgetPaise,
         max_slice_per_loan_paise: maxSlicePaise,
         min_grade: minGrade,
       }),
     });
-    showToast(`Auto-Diversified ${formatINR(res.total_deployed_paise)} across ${res.allocated_count} student loan(s)!`, "success");
-    await refreshAll();
+    const rawItems = res.shortlist || res.candidates || res.recommendations || res.items || [];
+    if (!rawItems.length) {
+      state.shortlistPreview = [];
+      renderShortlistPreviewCart();
+      showToast("No open student loans match your shortlist filters.", "info");
+      return;
+    }
+    state.shortlistPreview = rawItems.map((item) => ({
+      loan_request_id: item.loan_request_id || item.id,
+      borrower_name: item.borrower_name || "Verified Student",
+      risk_grade: item.risk_grade || "B",
+      purpose_category: item.purpose_category || "Student Loan",
+      tenure_days: item.tenure_days || 30,
+      slice_paise: Number(item.slice_paise || item.recommended_slice_paise || maxSlicePaise),
+      selected: true,
+    }));
+    renderShortlistPreviewCart();
+    showToast(`Preview ready: review and confirm ${state.shortlistPreview.length} candidate loan(s).`, "success");
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -964,6 +1162,67 @@ async function repayLoan(loanId, amountPaise) {
     await refreshAll();
   } catch (err) {
     showToast(err.message, "error");
+  }
+}
+
+async function cancelCoolingOff(loanId) {
+  if (!confirm(`Cancel loan ${loanId} under the RBI cooling-off window? Principal will be returned with 0% prepayment penalty.`)) {
+    return;
+  }
+  try {
+    const res = await apiFetch(`/api/loans/${encodeURIComponent(loanId)}/cooling-off-cancel`, {
+      method: "POST",
+      headers: { "Idempotency-Key": `COOL-${loanId}-${Date.now()}` },
+      body: JSON.stringify({ reason: "Borrower cooling-off exit" }),
+    });
+    const returned = res.principal_to_return_paise != null ? formatINR(res.principal_to_return_paise) : "principal";
+    showToast(`Loan ${loanId} cancelled under cooling-off period (${returned} returned · ₹0 penalty).`, "success");
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function toggleLoanAutopay(loanId, enabled, rail = "UPI_AUTOPAY") {
+  try {
+    const res = await apiFetch(`/api/loans/${encodeURIComponent(loanId)}/autopay`, {
+      method: "POST",
+      headers: { "Idempotency-Key": `AUTO-${loanId}-${Date.now()}` },
+      body: JSON.stringify({ enabled: Boolean(enabled), rail }),
+    });
+    showToast(
+      `Mandate for ${loanId}: ${res.autopay_enabled ? `ACTIVE (${res.autopay_rail})` : "PAUSED"}`,
+      "success"
+    );
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function triggerAutopaySweep() {
+  const simDate = document.getElementById("autopay-sim-date")?.value || "";
+  const btn = document.getElementById("autopay-sweep-btn");
+  const statusEl = document.getElementById("autopay-sweep-status");
+
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "Sweeping due UPI Autopay & eNACH mandates into BORROWERS_ESCROW...";
+
+  try {
+    const res = await apiFetch("/api/admin/autopay/sweep", {
+      method: "POST",
+      headers: { "Idempotency-Key": `SWEEP-${Date.now()}` },
+      body: JSON.stringify({ simulated_date: simDate || null }),
+    });
+    const msg = `Swept ${res.swept_count ?? 0} installment(s) (${formatINR(res.total_swept_paise || 0)}) via BORROWERS_ESCROW.`;
+    if (statusEl) statusEl.textContent = msg;
+    showToast(msg, "success");
+    await refreshAll();
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Sweep failed: ${err.message}`;
+    showToast(err.message, "error");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1097,9 +1356,28 @@ async function downloadAuditBundle() {
   }
 }
 
-/* ---------------- KYC MODAL ---------------- */
+/* ---------------- REGISTRATION KYC MODAL ---------------- */
+
+function syncRegistrationModalFields() {
+  const role = document.getElementById("reg-role").value;
+  const tierSelect = document.getElementById("reg-kyc-tier");
+  const tier1Opt = tierSelect.querySelector('option[value="TIER_1_LIGHT"]');
+
+  if (role === "LENDER") {
+    if (tier1Opt) tier1Opt.disabled = true;
+    if (tierSelect.value === "TIER_1_LIGHT") {
+      tierSelect.value = "TIER_2_BANK";
+    }
+  } else {
+    if (tier1Opt) tier1Opt.disabled = false;
+  }
+
+  document.getElementById("student-extra-fields").classList.toggle("hidden", role !== "BORROWER");
+  document.getElementById("bank-fields-row").classList.toggle("hidden", tierSelect.value === "TIER_1_LIGHT");
+}
 
 function openKycModal() {
+  syncRegistrationModalFields();
   document.getElementById("kyc-modal").classList.add("open");
 }
 function closeKycModal() {
@@ -1108,9 +1386,8 @@ function closeKycModal() {
 
 document.getElementById("open-kyc-modal-btn").addEventListener("click", openKycModal);
 document.getElementById("mobile-kyc-btn").addEventListener("click", openKycModal);
-document.getElementById("reg-role").addEventListener("change", (e) => {
-  document.getElementById("student-extra-fields").classList.toggle("hidden", e.target.value !== "BORROWER");
-});
+document.getElementById("reg-role").addEventListener("change", syncRegistrationModalFields);
+document.getElementById("reg-kyc-tier").addEventListener("change", syncRegistrationModalFields);
 
 document.getElementById("send-otp-btn").addEventListener("click", async () => {
   try {
@@ -1130,29 +1407,122 @@ document.getElementById("kyc-register-form").addEventListener("submit", async (e
   e.preventDefault();
   try {
     const role = document.getElementById("reg-role").value;
+    const kycTier = document.getElementById("reg-kyc-tier").value;
     const allowanceInr = Number(document.getElementById("reg-allowance").value || 0);
+    const upiVal = document.getElementById("reg-upi").value.trim();
+    const bankVal = document.getElementById("reg-bank").value.trim();
+    const ifscVal = document.getElementById("reg-ifsc").value.trim().toUpperCase();
+
+    const payload = {
+      email: document.getElementById("reg-email").value,
+      role,
+      full_name: document.getElementById("reg-name").value,
+      dob: document.getElementById("reg-dob").value,
+      college_name: document.getElementById("reg-college").value,
+      pan_number: document.getElementById("reg-pan").value.trim().toUpperCase(),
+      kyc_tier: kycTier,
+      otp_code: document.getElementById("reg-otp").value,
+      aa_consent: kycTier === "TIER_3_FULL",
+    };
+
+    if (upiVal) payload.upi_vpa = upiVal;
+    if (kycTier !== "TIER_1_LIGHT") {
+      if (bankVal) payload.bank_account_number = bankVal;
+      if (ifscVal) payload.bank_ifsc = ifscVal;
+    }
+    if (role === "BORROWER") {
+      payload.academic_year = Number(document.getElementById("reg-year").value);
+      payload.monthly_allowance_paise = Math.round(allowanceInr * 100);
+    }
+
     const res = await apiFetch("/api/auth/register", {
       method: "POST",
-      body: JSON.stringify({
-        email: document.getElementById("reg-email").value,
-        role,
-        full_name: document.getElementById("reg-name").value,
-        dob: document.getElementById("reg-dob").value,
-        college_name: document.getElementById("reg-college").value,
-        pan_number: document.getElementById("reg-pan").value,
-        bank_account_number: document.getElementById("reg-bank").value,
-        bank_ifsc: document.getElementById("reg-ifsc").value,
-        otp_code: document.getElementById("reg-otp").value,
-        academic_year: Number(document.getElementById("reg-year").value),
-        monthly_allowance_paise: Math.round(allowanceInr * 100),
-        aa_consent: document.getElementById("reg-consent").checked,
-      }),
+      body: JSON.stringify(payload),
     });
     closeKycModal();
     state.currentUser = res.user;
-    showToast(`Welcome ${res.user.full_name}! KYC Verified (${res.user.pan_masked}).`, "success");
+    showToast(`Welcome ${res.user.full_name}! Verified under ${getKycTierMeta(res.user.kyc_tier).label}.`, "success");
     await refreshAll();
     switchTab(role === "BORROWER" ? "borrower" : "lender");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+/* ---------------- STEP-UP KYC UPGRADE MODAL ---------------- */
+
+function syncKycUpgradeFields() {
+  const user = state.currentUser;
+  if (!user) return;
+  const targetTier = document.getElementById("ku-target-tier").value;
+  const needsBank = user.kyc_tier === "TIER_1_LIGHT";
+  document.getElementById("ku-bank-row").classList.toggle("hidden", !needsBank);
+  document.getElementById("ku-aa-row").classList.toggle("hidden", targetTier !== "TIER_3_FULL");
+  document.getElementById("ku-aa-consent").checked = targetTier === "TIER_3_FULL";
+}
+
+function openKycUpgradeModal() {
+  const user = state.currentUser;
+  if (!user) return;
+  const curMeta = getKycTierMeta(user.kyc_tier);
+  document.getElementById("ku-current-banner").innerHTML =
+    `Current Status: <strong>${curMeta.label}</strong> (Ceiling: <strong>${formatINR(curMeta.maxPaise)}</strong>). Select your next verification tier below.`;
+
+  const targetSelect = document.getElementById("ku-target-tier");
+  const tier2Opt = targetSelect.querySelector('option[value="TIER_2_BANK"]');
+  if (user.kyc_tier === "TIER_2_BANK") {
+    if (tier2Opt) tier2Opt.disabled = true;
+    targetSelect.value = "TIER_3_FULL";
+  } else {
+    if (tier2Opt) tier2Opt.disabled = false;
+    targetSelect.value = "TIER_2_BANK";
+  }
+
+  syncKycUpgradeFields();
+  document.getElementById("kyc-upgrade-modal").classList.add("open");
+}
+
+function closeKycUpgradeModal() {
+  document.getElementById("kyc-upgrade-modal").classList.remove("open");
+}
+
+document.getElementById("ku-target-tier").addEventListener("change", syncKycUpgradeFields);
+
+document.getElementById("kyc-upgrade-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const user = state.currentUser;
+    const targetTier = document.getElementById("ku-target-tier").value;
+    const payload = { target_tier: targetTier };
+
+    if (user?.kyc_tier === "TIER_1_LIGHT") {
+      const bank = document.getElementById("ku-bank").value.trim();
+      const ifsc = document.getElementById("ku-ifsc").value.trim().toUpperCase();
+      if (!bank || !ifsc) {
+        showToast("Bank Account Number and IFSC are required for ₹1 penny-drop verification.", "error");
+        return;
+      }
+      payload.bank_account_number = bank;
+      payload.bank_ifsc = ifsc;
+    }
+
+    if (targetTier === "TIER_3_FULL") {
+      const aaChecked = document.getElementById("ku-aa-consent").checked;
+      if (!aaChecked) {
+        showToast("Please grant Account Aggregator consent to upgrade to Tier 3 Full.", "error");
+        return;
+      }
+      payload.aa_consent = true;
+    }
+
+    const res = await apiFetch("/api/auth/kyc-upgrade", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    closeKycUpgradeModal();
+    const newTier = res.kyc_tier || res.user?.kyc_tier || targetTier;
+    showToast(`KYC upgraded to ${getKycTierMeta(newTier).label}!`, "success");
+    await refreshAll();
   } catch (err) {
     showToast(err.message, "error");
   }

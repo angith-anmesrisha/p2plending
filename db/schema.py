@@ -1,5 +1,9 @@
 """SQLite schema for PeerQuad with integer paise, DB-level immutability triggers, and regulatory tables."""
 
+from __future__ import annotations
+
+import sqlite3
+
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
@@ -113,8 +117,12 @@ CREATE TABLE IF NOT EXISTS loan_requests (
     all_parties_esigned_at TEXT,
     escrow_funded_at TEXT,
     disbursed_at TEXT,
+    cooling_off_expires_at TEXT,
+    autopay_mandate_status TEXT NOT NULL DEFAULT 'INACTIVE' CHECK (autopay_mandate_status IN ('INACTIVE', 'ACTIVE', 'REVOKED')),
+    autopay_umrn TEXT,
     due_date TEXT,
     repaid_at TEXT,
+    cancelled_at TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -353,3 +361,19 @@ SELECT
 FROM ledger_entries
 GROUP BY account_code;
 """
+
+
+def ensure_schema_migrations(conn: sqlite3.Connection) -> None:
+    """Safely add Milestone 2 columns to existing SQLite loan_requests tables if missing."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(loan_requests)").fetchall()}
+    if not existing:
+        return
+    additions = {
+        "cooling_off_expires_at": "TEXT",
+        "autopay_mandate_status": "TEXT NOT NULL DEFAULT 'INACTIVE'",
+        "autopay_umrn": "TEXT",
+        "cancelled_at": "TEXT",
+    }
+    for col, col_def in additions.items():
+        if col not in existing:
+            conn.execute(f"ALTER TABLE loan_requests ADD COLUMN {col} {col_def}")
